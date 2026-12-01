@@ -14,6 +14,9 @@
 | **ใส่ระบบนี้ให้โปรเจกต์เดิม** | ดับเบิลคลิก `add-to-existing.bat` → ใส่ path โฟลเดอร์ (ไม่เขียนทับไฟล์ที่มีอยู่, เติม `.gitignore` ให้) |
 | จากนั้น | เปิด Claude Code ที่โฟลเดอร์โปรเจกต์ แล้วพิมพ์ **"เริ่มโปรเจกต์"** → Claude ใช้ skill `kickoff` ถามว่าจะทำอะไร เลือก stack ตั้ง test แล้วเติมเอกสารให้ครบ |
 
+> หน้าต่างดำถามเป็นภาษาอังกฤษ (cmd แสดงภาษาไทยไม่ได้ ขึ้นเป็นสี่เหลี่ยม): `Project name` → `Create it inside folder` → `Short name for this PC` → `Git remote URL`
+> กด Enter = ใช้ค่าในวงเล็บ [ ] · **ชื่อโปรเจกต์ใช้ภาษาอังกฤษ** (เป็นชื่อโฟลเดอร์ด้วย)
+
 ใช้แบบไม่ถามก็ได้:
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name MyApp -Parent D:\Work -Remote https://github.com/xanpill/myapp.git -NoPrompt

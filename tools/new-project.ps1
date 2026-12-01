@@ -50,23 +50,24 @@ function Invoke-Git([string]$dir, [string[]]$gitArgs) {
 
 # ---------- where ----------
 if ($Existing) {
-  if (-not $Path) { $Path = Ask 'โฟลเดอร์โปรเจกต์ที่มีอยู่แล้ว' '' }
-  if (-not $Path -or -not (Test-Path $Path -PathType Container)) { throw "ไม่พบโฟลเดอร์: $Path" }
+  if (-not $Path) { $Path = Ask 'Existing project folder' '' }
+  if (-not $Path -or -not (Test-Path $Path -PathType Container)) { throw "Folder not found: $Path" }
   $Target = (Resolve-Path $Path).Path
-  if (-not $Name) { $Name = Ask 'ชื่อโปรเจกต์' (Split-Path $Target -Leaf) }
+  if (-not $Name) { $Name = Ask 'Project name' (Split-Path $Target -Leaf) }
 } else {
-  if (-not $Name) { $Name = Ask 'ชื่อโปรเจกต์ (ใช้เป็นชื่อโฟลเดอร์ด้วย)' '' }
-  if (-not $Name) { throw 'ต้องใส่ชื่อโปรเจกต์' }
-  if (-not $Parent) { $Parent = Ask 'สร้างไว้ในโฟลเดอร์' (Join-Path $env:USERPROFILE 'Downloads\ClaudeWork') }
+  if (-not $Name) { $Name = Ask 'Project name (also the folder name, English recommended)' '' }
+  if (-not $Name) { throw 'A project name is required' }
+  if (-not $Parent) { $Parent = Ask 'Create it inside folder' (Join-Path $env:USERPROFILE 'Downloads\ClaudeWork') }
   $Target = Join-Path $Parent $Name
   if ((Test-Path $Target) -and (Get-ChildItem $Target -Force | Select-Object -First 1)) {
-    throw "มีโฟลเดอร์ $Target อยู่แล้วและไม่ว่าง — ถ้าจะใส่ harness ให้โปรเจกต์เดิม ใช้ -Existing"
+    throw "$Target already exists and is not empty - for an existing project use add-to-existing.bat"
   }
 }
-if ($Name -match '["\\/:*?<>|]') { throw 'ชื่อโปรเจกต์ห้ามมีอักขระ " \ / : * ? < > |' }
-if (-not $MachineName) { $MachineName = Ask 'ชื่อเรียกเครื่องนี้' "เครื่อง $env:USERNAME" }
+if ($Name -match '["\\/:*?<>|]') { throw 'Project name must not contain " \ / : * ? < > |' }
+# Friendly machine name for commits/logs ("เครื่อง <name>"); asked in English because the console can't show Thai.
+if (-not $MachineName) { $MachineName = 'เครื่อง ' + (Ask 'Short name for this PC' $env:USERNAME) }
 if (-not $Existing -and -not $PSBoundParameters.ContainsKey('Remote')) {
-  $Remote = Ask 'URL ของ git remote (เว้นว่าง = ยังไม่ผูก GitHub)' ''
+  $Remote = Ask 'Git remote URL (empty = no GitHub yet)' ''
 }
 
 # Board port: stable per project name, 8800-8989 (keeps clear of other local tools), skip ports in use.
@@ -86,7 +87,7 @@ $Vars = @{
 $Templated = @('CLAUDE.md', 'harness.json', 'log.md', 'TODO.md', 'docs\ARCHITECTURE.md', '.claude\launch.json')
 
 # ---------- copy ----------
-Say "`n→ $Target" 'Cyan'
+Say "`n-> $Target" 'Cyan'
 New-Item -ItemType Directory -Force $Target | Out-Null
 $copied = 0; $skipped = @()
 Get-ChildItem $Template -Recurse -Force -File | ForEach-Object {
@@ -107,7 +108,7 @@ Get-ChildItem $Template -Recurse -Force -File | ForEach-Object {
     [IO.File]::WriteAllText((Join-Path $Target 'CLAUDE.starter.md'), $text, $Utf8)
     $note = "`r`n`r`n<!-- KICKOFF-PENDING: merge CLAUDE.starter.md into this file, then delete it and this line (skill kickoff) -->`r`n@CLAUDE.starter.md`r`n"
     [IO.File]::AppendAllText($dest, $note, $Utf8)
-    $skipped += 'CLAUDE.md (เพิ่มบรรทัด import CLAUDE.starter.md ให้แทน)'
+    $skipped += 'CLAUDE.md (added an import of CLAUDE.starter.md instead)'
     return
   }
   if (Test-Path $dest) { $skipped += $rel; return }
@@ -121,29 +122,29 @@ Get-ChildItem $Template -Recurse -Force -File | ForEach-Object {
   }
   $copied++
 }
-Say "  คัดลอก $copied ไฟล์" 'Green'
-if ($skipped.Count) { Say ("  ข้ามไฟล์ที่มีอยู่แล้ว (ไม่เขียนทับ): " + ($skipped -join ', ')) 'Yellow' }
+Say "  copied $copied files" 'Green'
+if ($skipped.Count) { Say ("  kept existing files (not overwritten): " + ($skipped -join ', ')) 'Yellow' }
 
 # ---------- git ----------
 if (-not (Test-Path (Join-Path $Target '.git'))) {
-  $r = Invoke-Git $Target @('init', '-q', '-b', 'main'); if (-not $r.ok) { throw "git init ไม่สำเร็จ: $($r.out)" }
+  $r = Invoke-Git $Target @('init', '-q', '-b', 'main'); if (-not $r.ok) { throw "git init failed: $($r.out)" }
 }
 $branch = (Invoke-Git $Target @('symbolic-ref', '--short', 'HEAD')).out
 if ($branch -and $branch -ne 'main') {
-  Say "  ⚠ branch ปัจจุบันคือ '$branch' — hook ซิงก์เฉพาะ branch ใน harness.json ('main') แก้ที่ harness.json ถ้าใช้ชื่ออื่น" 'Yellow'
+  Say "  ! current branch is '$branch' - the hooks only sync the branch in harness.json ('main'); edit harness.json if needed" 'Yellow'
 }
 $null = Invoke-Git $Target @('add', '-A')
 $msg = 'Add ClaudeStarter harness'
 if (-not $Existing) { $msg = 'Initial project from ClaudeStarter' }
 $r = Invoke-Git $Target @('commit', '-q', '-m', $msg)
-if ($r.ok) { Say "  git commit: $msg" 'Green' } else { Say "  git commit: ไม่มีอะไรเปลี่ยน / $($r.out)" 'Yellow' }
+if ($r.ok) { Say "  git commit: $msg" 'Green' } else { Say "  git commit: nothing to commit / $($r.out)" 'Yellow' }
 
 if ($Remote) {
   $has = ((Invoke-Git $Target @('remote')).out -split "`n") -contains 'origin'
   if (-not $has) { $null = Invoke-Git $Target @('remote', 'add', 'origin', $Remote) }
   $r = Invoke-Git $Target @('push', '-q', '-u', 'origin', 'HEAD:main')
-  if ($r.ok) { Say "  push ขึ้น $Remote แล้ว" 'Green' }
-  else { Say "  ⚠ push ไม่สำเร็จ (repo ว่างบน GitHub ต้องสร้างก่อน / สิทธิ์): $($r.out)" 'Yellow' }
+  if ($r.ok) { Say "  pushed to $Remote" 'Green' }
+  else { Say "  ! push failed (create an EMPTY repo on GitHub first / permissions): $($r.out)" 'Yellow' }
 }
 
 # ---------- self-test ----------
@@ -152,12 +153,12 @@ if (-not $SkipTest) {
   try {
     $ErrorActionPreference = 'Continue'
     $out = (& node --test "scripts/**/*.test.mjs" 2>&1 | ForEach-Object { "$_" }) -join "`n"
-    if ($LASTEXITCODE -eq 0) { Say '  self-test ของ harness ผ่าน' 'Green' }
-    else { Say "  ✖ self-test ไม่ผ่าน:`n$out" 'Red' }
+    if ($LASTEXITCODE -eq 0) { Say '  harness self-test passed' 'Green' }
+    else { Say "  X harness self-test FAILED:`n$out" 'Red' }
   } finally { Pop-Location; $ErrorActionPreference = 'Stop' }
 }
 
-Say "`nเสร็จแล้ว ✓  $Name" 'Cyan'
-Say "  โฟลเดอร์:   $Target"
-Say "  TODO board: todo-board.bat → http://localhost:$Port"
-Say "  ต่อไป: เปิด Claude Code ที่โฟลเดอร์นี้ แล้วพิมพ์ ""เริ่มโปรเจกต์"" (Claude จะใช้ skill kickoff)"
+Say "`nDone: $Name" 'Cyan'
+Say "  Folder:     $Target"
+Say "  TODO board: todo-board.bat -> http://localhost:$Port"
+Say "  Next: open Claude Code in this folder and type: kickoff  (or the Thai phrase in README)"
