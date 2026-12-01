@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "todo-board",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/todo-board/server.mjs"],
+      "port": {{BOARD_PORT}}
+    }
+  ]
+}

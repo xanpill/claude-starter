@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{BOARD_TITLE}} · TODO</title>
+<style>
+  :root {
+    --bg: #f5f6fa; --card: #ffffff; --text: #1b2233; --muted: #5d6680; --line: #e3e6ef;
+    --red: #d9363e; --orange: #e07b12; --yellow: #c59a00; --grey: #7a8299; --green: #1f9d55;
+    --blue: #2f6fdf; --chip: #eef1f8; --bubble: #eaf2ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1220; --card: #151c2e; --text: #e6e9f2; --muted: #9aa3bd; --line: #26304a;
+      --chip: #1d2740; --bubble: #1a2b4d; --blue: #6c9cff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", "Leelawadee UI", Tahoma, sans-serif; line-height: 1.6; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 28px 16px 64px; }
+  h1 { font-size: 24px; margin: 0; }
+  .status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin: 2px 0 18px; }
+  .live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+  .live.off { background: var(--red); }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
+  .progress { flex: 1; min-width: 180px; height: 10px; background: var(--chip); border-radius: 99px; overflow: hidden; }
+  .progress > div { height: 100%; width: 0; background: var(--green); transition: width .3s; }
+  .count { font-size: 14px; color: var(--muted); }
+  button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button.link { border: 0; background: none; padding: 2px 4px; color: var(--blue); font-size: 13px; }
+  textarea { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); resize: vertical; min-height: 60px; }
+  .inbox { background: var(--card); border: 2px solid var(--blue); border-radius: 14px; padding: 16px 18px; margin-bottom: 18px; }
+  .inbox h2 { margin: 0 0 4px; font-size: 17px; }
+  .inbox p { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; align-items: center; }
+  section { background: var(--card); border: 1px solid var(--line); border-left-width: 5px; border-radius: 14px; padding: 14px 18px; margin-bottom: 14px; }
+  section.red { border-left-color: var(--red); } section.orange { border-left-color: var(--orange); }
+  section.yellow { border-left-color: var(--yellow); } section.grey { border-left-color: var(--grey); }
+  section.blue { border-left-color: var(--blue); }
+  /* Approval flow: pending items (TODO.local.md, not pushed yet) and this-machine-only items */
+  section.pending { border: 2px solid #8b5cf6; border-left-width: 5px; }
+  section.home { border-style: dashed; border-left-style: solid; border-left-color: var(--grey); opacity: .85; }
+  .zone { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+  .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  button.ok { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+  button.no { color: var(--red); border-color: var(--red); }
+  /* Knowledge-file changes (messages to the other machine) waiting for ✓ / ✗ */
+  .outbox { background: var(--card); border: 2px solid var(--orange); border-radius: 14px; padding: 14px 18px; margin-bottom: 18px; display: none; }
+  .outbox h2 { margin: 0 0 2px; font-size: 17px; display: flex; gap: 8px; align-items: center; }
+  .outbox h2 button { margin-left: auto; }
+  .outbox > p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  .note { border-top: 1px solid var(--line); padding: 10px 0; }
+  .note .f { font-size: 12px; color: var(--muted); }
+  .note .f code { font-weight: 600; }
+  .diff { margin: 6px 0; font-family: Consolas, monospace; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 8px; padding: 6px 8px; max-height: 260px; overflow: auto; }
+  .diff .a { color: var(--green); } .diff .d { color: var(--red); text-decoration: line-through; opacity: .8; }
+  .pendbar { background: #f1ebff; color: #5b21b6; border-radius: 10px; padding: 8px 12px; margin-bottom: 14px; font-size: 14px; display: none; }
+  @media (prefers-color-scheme: dark) { .pendbar { background: #2a2145; color: #c4b5fd; } }
+  section > h2 { font-size: 16px; margin: 0; display: flex; gap: 8px; align-items: baseline; cursor: pointer; user-select: none; }
+  section > h2 .n { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  section.closed ul { display: none; }
+  ul { list-style: none; margin: 8px 0 0; padding: 0; }
+  li { border-top: 1px solid var(--line); padding: 9px 0; }
+  .item { display: flex; gap: 10px; align-items: flex-start; }
+  input[type=checkbox] { width: 18px; height: 18px; margin-top: 4px; flex: none; accent-color: var(--green); cursor: pointer; }
+  .noteicon { width: 18px; flex: none; text-align: center; color: var(--muted); }
+  .body { min-width: 0; flex: 1; }
+  .t { overflow-wrap: anywhere; }
+  .x { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .who { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 8px; border-radius: 99px; background: var(--chip); color: var(--muted); margin-right: 4px; vertical-align: 1px; }
+  .who.owner { background: #fde9d4; color: #9a4a00; }
+  @media (prefers-color-scheme: dark) { .who.owner { background: #3d2a12; color: #f5b46b; } }
+  code { font-family: Consolas, monospace; font-size: 12.5px; background: var(--chip); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+  .cm { margin-top: 6px; background: var(--bubble); border-radius: 10px; padding: 6px 10px; font-size: 13px; }
+  li.done .t, li.done .x { text-decoration: line-through; opacity: .5; }
+  li.note .t { color: var(--muted); font-size: 14px; }
+  .composer { margin-top: 6px; }
+  .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #222b40; color: #fff; padding: 8px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .foot { color: var(--muted); font-size: 12px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>{{BOARD_TITLE}} · TODO</h1>
+  <div class="status"><span class="live" id="live"></span><span id="status">กำลังโหลด…</span></div>
+
+  <div class="inbox">
+    <h2>📨 สั่งงาน / ฝากข้อความถึง Claude</h2>
+    <p>เขียนแล้วกดส่ง → ถูกบันทึกลง TODO.md ทันที · จากนั้นพิมพ์ในแชทกับ Claude ว่า <b>"อ่าน TODO แล้วจัดการ"</b></p>
+    <textarea id="inboxText" placeholder="เช่น: ทดสอบเติมเงินแล้ว สลิปไม่เข้า ช่วยดูหน่อย"></textarea>
+    <div class="row"><span class="count">Ctrl+Enter = ส่ง</span><button class="primary" id="inboxSend">ส่ง</button></div>
+  </div>
+
+  <div class="outbox" id="outbox"></div>
+
+  <div class="bar">
+    <div class="progress"><div id="pbar"></div></div>
+    <span class="count" id="pcount"></span>
+    <button id="toggleDone"></button>
+  </div>
+
+  <div class="pendbar" id="pendbar"></div>
+  <div id="list"></div>
+  <div class="foot" id="foot"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// Live view of TODO.md served by scripts/todo-board/server.mjs.
+var state = { version: null, sections: [] };
+var showDone = false;
+var openComposer = null; // line number of the item whose comment box is open
+var collapsed = {};      // section title → true when the user folded it
+try { showDone = localStorage.getItem("todo-showDone") === "1"; collapsed = JSON.parse(localStorage.getItem("todo-collapsed") || "{}"); } catch (e) {}
+
+var $ = function (id) { return document.getElementById(id); };
+function esc(s) { return s.replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+// Tiny inline markdown: `code` and **bold**.
+function md(s) {
+  return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+}
+// "(เจ้าของ) …" / "(Claude, ภายหลัง) …" at the start → a small chip.
+function whoChip(text) {
+  var m = text.match(/^((?:🔴|🟠|🟡)\s*)?\(((?:เจ้าของ|Claude)[^)]*)\)\s*/);
+  if (!m) return { chip: "", text: text };
+  var owner = m[2].indexOf("เจ้าของ") === 0;
+  return { chip: (m[1] || "") + '<span class="who' + (owner ? " owner" : "") + '">' + esc(m[2]) + "</span>", text: text.slice(m[0].length) };
+}
+function color(s) {
+  if (s.zone === "pending") return "pending";
+  if (s.zone === "local") return "home";
+  var title = s.title;
+  if (title.indexOf("📥") >= 0) return "blue";
+  if (title.indexOf("🔴") >= 0) return "red";
+  if (title.indexOf("🟠") >= 0) return "orange";
+  if (title.indexOf("🟡") >= 0) return "yellow";
+  return "grey";
+}
+function toast(msg) {
+  var t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.h); toast.h = setTimeout(function () { t.classList.remove("show"); }, 2600);
+}
+function api(path, body) {
+  return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Todo-Board": "1" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+    .then(function (r) {
+      if (r.status === 409) { toast("ไฟล์ TODO เพิ่งถูกแก้ — โหลดใหม่แล้ว ลองอีกครั้ง"); state.version = null; return poll(); }
+      if (r.status !== 200) { toast("ไม่สำเร็จ: " + (r.j.error || r.status)); return; }
+      state.version = r.j.version; state.sections = r.j.sections; render();
+      return r.j;
+    })
+    .catch(function () { toast("เชื่อมต่อ board ไม่ได้"); });
+}
+
+function render() {
+  // Don't wipe a comment the owner is typing — render after they finish.
+  var a = document.activeElement;
+  if (a && a.tagName === "TEXTAREA" && a.dataset.line && a.value) { render.pending = true; return; }
+  render.pending = false;
+
+  var all = 0, done = 0, html = "";
+  state.sections.forEach(function (s) {
+    var tasks = s.items.filter(function (it) { return it.kind === "task"; });
+    var open = tasks.filter(function (it) { return !it.checked; }).length;
+    all += tasks.length; done += tasks.length - open;
+    var items = s.items.filter(function (it) { return showDone || !(it.kind === "task" && it.checked); });
+    if (!showDone && open === 0) return; // section fully done → hidden unless "show done"
+    var closed = collapsed[s.title];
+    html += '<section class="' + color(s) + (closed ? " closed" : "") + '" data-title="' + esc(s.title) + '">';
+    html += "<h2>" + md(s.title) + '<span class="n">' + (closed ? "▸ " : "") + "ค้าง " + open + " / " + tasks.length + "</span></h2>" +
+      (s.zone === "pending" ? '<div class="zone">ยังไม่ push · ✓ อนุมัติ = ย้ายเข้า TODO.md หัวข้อ <b>' + md(s.target) + "</b> แล้ว push ให้อีกเครื่องรู้ · ✗ = เก็บไว้เครื่องนี้</div>"
+        : s.zone === "local" ? '<div class="zone">เฉพาะเครื่องนี้ (TODO.local.md ไม่ push) · กด 📤 เพื่อแชร์เข้า TODO.md หัวข้อ <b>' + md(s.target) + "</b></div>" : "") +
+      "<ul>";
+    items.forEach(function (it) {
+      var key = s.file + ":" + it.line;
+      var w = whoChip(it.text);
+      var cls = it.kind === "note" ? "note" : it.checked ? "done" : "";
+      html += '<li class="' + cls + '" style="padding-left:' + Math.min(it.indent, 12) * 6 + 'px"><div class="item">';
+      html += it.kind === "task"
+        ? '<input type="checkbox" data-key="' + key + '"' + (it.checked ? " checked" : "") + ">"
+        : '<span class="noteicon">•</span>';
+      html += '<div class="body"><div class="t">' + w.chip + md(w.text) + "</div>";
+      it.extra.forEach(function (x) { html += '<div class="x">' + md(x) + "</div>"; });
+      it.comments.forEach(function (c) { html += '<div class="cm">💬 ' + md(c) + "</div>"; });
+      if (s.zone === "pending") {
+        html += '<div class="acts"><button class="ok" data-move="approve" data-key="' + key + '">✓ อนุมัติ → push</button>' +
+          '<button class="no" data-move="reject" data-key="' + key + '">✗ ไม่ต้อง (เก็บเครื่องนี้)</button></div>';
+      }
+      if (openComposer === key) {
+        html += '<div class="composer"><textarea data-line="' + key + '" placeholder="ความเห็น / สิ่งที่อยากให้ Claude ทำกับข้อนี้"></textarea>' +
+          '<div class="row"><button data-cancel="1">ยกเลิก</button><button class="primary" data-send="' + key + '">บันทึก</button></div></div>';
+      } else {
+        html += '<button class="link" data-compose="' + key + '">💬 ความเห็น</button>';
+        if (s.zone === "shared" && it.indent === 0) html += '<button class="link" data-move="unshare" data-key="' + key + '" title="ย้ายไป TODO.local.md — อีกเครื่องจะไม่เห็น">🏠 ไม่ต้องแชร์</button>';
+        if (s.zone === "local" && it.indent === 0) html += '<button class="link" data-move="share" data-key="' + key + '">📤 แชร์ให้อีกเครื่อง</button>';
+      }
+      html += "</div></div></li>";
+    });
+    html += "</ul></section>";
+  });
+  var pend = 0;
+  state.sections.forEach(function (s) { if (s.zone === "pending") pend += s.items.filter(function (it) { return it.indent === 0; }).length; });
+  $("pendbar").style.display = pend ? "block" : "none";
+  $("pendbar").innerHTML = "⏳ <b>รออนุมัติ " + pend + " ข้อ</b> — ✓ = push ให้อีกเครื่องรู้ · ✗ = เก็บไว้เครื่องนี้ (ไม่เปลืองโทเคนอีกเครื่อง)";
+  $("list").innerHTML = html || '<p class="count">ไม่มีงานค้าง 🎉</p>';
+  $("pbar").style.width = (all ? done / all * 100 : 0) + "%";
+  $("pcount").textContent = "เสร็จ " + done + " / " + all;
+  // The button only matters when something is ticked (ticked items stay in
+  // TODO.md until Claude tidies up) — show how many, hide it at zero.
+  var tg = $("toggleDone");
+  tg.style.display = done ? "" : "none";
+  tg.textContent = (showDone ? "ซ่อนที่เสร็จแล้ว" : "แสดงที่เสร็จแล้ว") + " (" + done + ")";
+  var ta = document.querySelector("textarea[data-line]");
+  if (ta) ta.focus();
+}
+
+function findItem(key) {
+  var p = String(key).split(":"), file = p[0], line = Number(p[1]);
+  for (var i = 0; i < state.sections.length; i++) {
+    if (state.sections[i].file !== file) continue;
+    for (var j = 0; j < state.sections[i].items.length; j++)
+      if (state.sections[i].items[j].line === line) return { it: state.sections[i].items[j], file: file };
+  }
+  return null;
+}
+var MOVE_DONE = { approve: "✓ อนุมัติแล้ว — ย้ายเข้า TODO.md (จะ push ตอน Claude จบเทิร์นถัดไป)", reject: "เก็บไว้เครื่องนี้ (ไม่ push)",
+  unshare: "🏠 ย้ายไป TODO.local.md แล้ว — อีกเครื่องจะไม่เห็น", share: "📤 ย้ายเข้า TODO.md แล้ว — จะ push ตอน Claude จบเทิร์นถัดไป" };
+
+$("list").addEventListener("change", function (e) {
+  var cb = e.target.closest("input[type=checkbox]");
+  if (!cb) return;
+  var f = findItem(cb.dataset.key);
+  if (f) api("/api/toggle", { file: f.file, line: f.it.line, expect: f.it.raw, checked: cb.checked }).then(function (r) { if (r) toast(cb.checked ? "✓ ติ๊กแล้ว (บันทึกใน TODO.md)" : "ยกเลิกติ๊กแล้ว"); });
+});
+$("list").addEventListener("click", function (e) {
+  var h = e.target.closest("section > h2");
+  if (h) {
+    var t = h.parentElement.dataset.title;
+    collapsed[t] = !collapsed[t];
+    try { localStorage.setItem("todo-collapsed", JSON.stringify(collapsed)); } catch (x) {}
+    return render();
+  }
+  var mv = e.target.closest("[data-move]");
+  if (mv) {
+    var f = findItem(mv.dataset.key), action = mv.dataset.move;
+    if (f) api("/api/move", { action: action, line: f.it.line, expect: f.it.raw }).then(function (r) { if (r) toast(MOVE_DONE[action]); });
+    return;
+  }
+  var c = e.target.closest("[data-compose]");
+  if (c) { openComposer = c.dataset.compose; return render(); }
+  if (e.target.closest("[data-cancel]")) { openComposer = null; document.activeElement.blur(); return render(); }
+  var s = e.target.closest("[data-send]");
+  if (s) sendComment(s.dataset.send);
+});
+$("list").addEventListener("keydown", function (e) {
+  if (e.key === "Enter" && e.ctrlKey && e.target.dataset.line) sendComment(e.target.dataset.line);
+});
+$("list").addEventListener("focusout", function () { setTimeout(function () { if (render.pending) render(); }, 0); });
+
+function sendComment(key) {
+  var ta = document.querySelector('textarea[data-line="' + key + '"]');
+  var f = findItem(key);
+  if (!ta || !f || !ta.value.trim()) return;
+  var text = ta.value;
+  ta.value = ""; ta.blur(); openComposer = null;
+  api("/api/comment", { file: f.file, line: f.it.line, expect: f.it.raw, text: text }).then(function (r) { if (r) toast("💬 บันทึกความเห็นใน TODO.md แล้ว"); });
+}
+function sendInbox() {
+  var ta = $("inboxText");
+  if (!ta.value.trim()) return;
+  api("/api/inbox", { text: ta.value }).then(function (r) { if (r) { ta.value = ""; toast("📨 ส่งถึง Claude แล้ว (อยู่บนสุดของ TODO.md)"); } });
+}
+$("inboxSend").addEventListener("click", sendInbox);
+$("inboxText").addEventListener("keydown", function (e) { if (e.key === "Enter" && e.ctrlKey) sendInbox(); });
+$("toggleDone").addEventListener("click", function () {
+  showDone = !showDone;
+  try { localStorage.setItem("todo-showDone", showDone ? "1" : "0"); } catch (e) {}
+  render();
+});
+
+// ── Messages to the other machine (knowledge-file changes waiting for approval) ──
+var notes = [], notesKey = "";
+function renderNotes() {
+  var box = $("outbox");
+  box.style.display = notes.length ? "block" : "none";
+  if (!notes.length) { box.innerHTML = ""; return; }
+  var h = '<h2>📤 ข้อความรอส่งให้อีกเครื่อง (' + notes.length + ')' +
+    (notes.length > 1 ? '<button class="ok" data-note-all="1">✓ ส่งทั้งหมด</button>' : "") + "</h2>" +
+    "<p>Claude เขียนลงไฟล์ความรู้ (log / TODO / HOST / CLAUDE.md / rules / docs) แต่ยังไม่ส่ง · ✓ = commit + push ให้อีกเครื่องรู้ · ✗ = ไม่ส่งและลบข้อความนั้นทิ้ง (โค้ดปกติ push เองไม่ต้องรออนุมัติ)</p>";
+  notes.forEach(function (n) {
+    var shown = n.lines.filter(function (l) { return l[0] === "+" || l[0] === "-"; });
+    var more = shown.length > 40 ? shown.length - 40 : 0;
+    h += '<div class="note"><div class="f"><code>' + esc(n.file) + "</code> · " + (n.kind === "new" ? "ไฟล์ใหม่" : esc(n.at)) + "</div>";
+    h += '<div class="diff">' + shown.slice(0, 40).map(function (l) {
+      return '<div class="' + (l[0] === "+" ? "a" : "d") + '">' + (esc(l.slice(1)) || "&nbsp;") + "</div>";
+    }).join("") + (more ? '<div class="f">… อีก ' + more + " บรรทัด</div>" : "") + "</div>";
+    h += '<div class="acts"><button class="ok" data-note="approve" data-id="' + n.id + '">✓ ส่งให้อีกเครื่อง</button>' +
+      '<button class="no" data-note="reject" data-id="' + n.id + '">✗ ไม่ส่ง (ทิ้ง)</button></div></div>';
+  });
+  box.innerHTML = h;
+}
+function setNotes(items) {
+  var k = JSON.stringify(items.map(function (n) { return n.id; }));
+  notes = items;
+  if (k !== notesKey) { notesKey = k; renderNotes(); }
+}
+function pollNotes() {
+  return fetch("/api/notes", { cache: "no-store" }).then(function (r) { return r.json(); })
+    .then(function (j) { if (j.items) setNotes(j.items); }).catch(function () {});
+}
+function noteAction(action, id) {
+  return fetch("/api/notes/" + action, { method: "POST", headers: { "Content-Type": "application/json", "X-Todo-Board": "1" }, body: JSON.stringify({ id: id }) })
+    .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+    .then(function (r) {
+      if (r.status !== 200) { toast("ไม่สำเร็จ: " + (r.j.error || r.status)); pollNotes(); return null; }
+      setNotes(r.j.items);
+      if (r.j.sections) { state.version = r.j.version; state.sections = r.j.sections; render(); }
+      return r.j;
+    });
+}
+$("outbox").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-note]");
+  if (b) {
+    b.disabled = true;
+    var act = b.dataset.note;
+    noteAction(act, b.dataset.id).then(function (j) {
+      if (!j) return;
+      toast(act === "reject" ? "✗ ไม่ส่ง — ลบข้อความนั้นแล้ว (สำเนาอยู่ใน .git/rejected-notes)"
+        : j.pushed ? "✓ ส่งแล้ว — push ขึ้น GitHub เรียบร้อย" : "✓ อนุมัติแล้ว — commit แล้ว จะ push ตอน Claude จบเทิร์นถัดไป");
+    });
+    return;
+  }
+  if (e.target.closest("[data-note-all]")) {
+    e.target.disabled = true;
+    // One at a time, always the first item of the FRESH list: each approve moves HEAD,
+    // which renumbers the remaining hunks of the same file (their ids change).
+    var left = notes.length, pushed = false;
+    (function next() {
+      if (!notes.length || left-- <= 0) return toast(pushed ? "✓ ส่งทั้งหมดแล้ว" : "✓ อนุมัติทั้งหมดแล้ว — จะ push ตอน Claude จบเทิร์นถัดไป");
+      noteAction("approve", notes[0].id).then(function (j) { if (!j) return; if (j.pushed) pushed = true; next(); });
+    })();
+  }
+});
+pollNotes();
+setInterval(pollNotes, 4000);
+
+// Re-read TODO.md every 2 s (cheap: the server answers "unchanged" by mtime).
+function poll() {
+  return fetch("/api/todo" + (state.version ? "?v=" + encodeURIComponent(state.version) : ""), { cache: "no-store" })
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      $("live").classList.remove("off");
+      $("status").textContent = "ซิงค์กับ TODO.md อยู่ · ตรวจล่าสุด " + new Date().toLocaleTimeString("th-TH");
+      if (j.unchanged) return;
+      state.version = j.version; state.sections = j.sections;
+      if (j.file) $("foot").textContent = "ไฟล์: " + j.file + " (แชร์ผ่าน git) · " + j.localFile + " (เฉพาะเครื่องนี้)";
+      render();
+    })
+    .catch(function () {
+      $("live").classList.add("off");
+      $("status").textContent = "เชื่อมต่อไม่ได้ — ตัว board อาจปิดอยู่ (เปิดใหม่ด้วย todo-board.bat)";
+    });
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# --- harness (keep these) ---
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+TODO.local.md
+.claude/settings.local.json
+*.board-tmp
+
+# --- common ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+dist/
+build/
+out/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+*.pem
+*.key
