@@ -1,0 +1,22 @@
+# Guards the knowledge base: every push must keep skills/rules valid, CATALOG.md current
+# and the tool + kit tests green (the same checks Claude runs before it pushes).
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Skills and rules are valid, CATALOG.md is current
+        run: node tools/kb.mjs check --ci
+      - name: Tests (kb tool, kit hooks and TODO board)
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@localhost.invalid
+          git config --global init.defaultBranch main
+          node --test

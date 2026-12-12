@@ -1,0 +1,3 @@
+# per-machine sync state written by tools/kb.mjs sync
+.kb-state.json
+node_modules/

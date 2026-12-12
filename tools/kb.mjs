@@ -1,0 +1,747 @@
+#!/usr/bin/env node
+// claude-starter — tool for the central knowledge base. No dependencies, Node.js 22+.
+//
+//   node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <hours>]
+//       Fast-forward this clone from GitHub (never over local edits), then install
+//         skills/<name>/ → ~/.claude/skills/<name>/          (Claude picks skills up live)
+//         rules/*.md     → ~/.claude/rules/claude-starter/  (loaded by every new session)
+//       Only folders carrying our marker file are ever replaced or removed: a skill the
+//       owner made by hand under the same name is left alone and reported.
+//   node tools/kb.mjs check [--ci]
+//       Validate every skill and rule, then rebuild CATALOG.md
+//       (--ci: fail instead of rewriting when the catalog is stale).
+//   node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
+//       Create a project from kit/ (default parent: ~/Downloads/ClaudeWork).
+//   node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]
+//       Add kit/ to an existing project: copies only missing files, never overwrites,
+//       and commits only the kit's own files (never the owner's uncommitted work).
+//
+// Env: CLAUDE_HOME overrides ~/.claude (tests point it at a temp folder).
+
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync,
+  rmdirSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir, hostname, userInfo } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** Root of this knowledge base (the folder above tools/). */
+export const KB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const REPO_URL = "https://github.com/xanpill/claude-starter";
+/** Marker file: "installed by kb sync — safe to replace". */
+export const MARK = ".from_claude_starter";
+const OLD_MARK = ".from_knowledge_library"; // the earlier local library (adopted on sync)
+const RULES_SUBDIR = "claude-starter"; // ~/.claude/rules/<this>/
+const STATE_FILE = ".kb-state.json"; // last sync on this machine (gitignored)
+
+const claudeHome = () => process.env.CLAUDE_HOME || join(homedir(), ".claude");
+
+/** Category key → heading in CATALOG.md. New keys are allowed (check warns until named here). */
+export const CATEGORIES = {
+  meta: "ระบบคลัง — เริ่มโปรเจกต์ · เพิ่มความรู้",
+  workflow: "วิธีทำงาน",
+  windows: "Windows",
+  "ui-pyqt6": "UI · PyQt6",
+  "desktop-release": "ส่งแอปถึงผู้ใช้ — แพ็ค · ติดตั้ง · อัปเดต",
+  web: "เว็บ",
+  automation: "สคริปต์ · งานอัตโนมัติ",
+  data: "ข้อมูล · ไฟล์",
+  testing: "ทดสอบ",
+};
+
+// Frontmatter keys Claude Code acts on (anything else it ignores — check warns).
+const KNOWN_KEYS = new Set([
+  "name", "description", "when_to_use", "argument-hint", "arguments", "disable-model-invocation",
+  "user-invocable", "allowed-tools", "disallowed-tools", "model", "effort", "context", "agent",
+  "background", "hooks", "paths", "shell", "metadata", "license", "compatibility",
+]);
+const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// Keep SECRET_TEXT in step with kit/scripts/claude/stop-check.mjs.
+const SECRET_TEXT = /(-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})/;
+// A real user's home folder: C:\Users\<someone>, /Users/<someone>/, /home/<someone>/.
+const PERSONAL_PATH = /\b[A-Za-z]:[\\/]+Users[\\/]+(?!(?:Public|Default)\b)[^\\/\s<>%{}$"'`*]+|\/(?:Users|home)\/(?!(?:runner|shared)\b)[^/\s<>%{}$"'`*]+\//i;
+const EMAIL = /\b[A-Za-z0-9._%+-]+@(?!localhost\.invalid\b|example\.(?:com|org)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
+const PLACEHOLDER = /\{\{[A-Z_]+\}\}/;
+const TEXT_FILE = /\.(md|txt|py|mjs|cjs|js|ts|ps1|psm1|bat|cmd|json|ya?ml|toml|ini|iss|css|html|sh)$/i;
+
+// ───────────────────────── frontmatter ─────────────────────────
+
+/**
+ * Parse the YAML subset skills use: `key: value`, quoted values, `>`/`|` blocks,
+ * `[a, b]` lists and one level of nesting (metadata:). Also flags plain values a
+ * real YAML parser would misread (": ", " #", a leading special character), because
+ * Claude Code would then drop or mangle the skill.
+ */
+export function parseFrontmatter(text) {
+  const src = String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const m = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(src);
+  if (!m) return { data: null, body: src, errors: ["ไม่มี frontmatter — บรรทัดแรกต้องเป็น --- และปิดด้วย ---"] };
+  const lines = m[1].split("\n");
+  const data = {};
+  const errors = [];
+  const at = (i) => `(frontmatter บรรทัด ${i + 2})`;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) { i++; continue; }
+    const kv = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$/.exec(line);
+    if (!kv) { errors.push(`${at(i)} อ่านไม่ออก: ${line.trim().slice(0, 60)}`); i++; continue; }
+    const key = kv[1];
+    const raw = (kv[2] ?? "").trim();
+    i++;
+    if (raw === "") {
+      // One level of nesting, e.g. metadata:\n  category: windows
+      const map = {};
+      while (i < lines.length && (/^[ \t]/.test(lines[i]) || !lines[i].trim())) {
+        if (lines[i].trim()) {
+          const sub = /^[ \t]+([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$/.exec(lines[i]);
+          if (sub) map[sub[1]] = scalar((sub[2] ?? "").trim(), `${key}.${sub[1]}`, errors);
+          else errors.push(`${at(i)} อ่านไม่ออก: ${lines[i].trim().slice(0, 60)}`);
+        }
+        i++;
+      }
+      data[key] = map;
+    } else if (/^[>|][+-]?$/.test(raw)) {
+      const parts = [];
+      while (i < lines.length && (/^[ \t]/.test(lines[i]) || !lines[i].trim())) parts.push(lines[i++].trim());
+      data[key] = raw[0] === ">" ? parts.filter(Boolean).join(" ") : parts.join("\n").trim();
+    } else {
+      data[key] = scalar(raw, key, errors);
+    }
+  }
+  return { data, body: src.slice(m[0].length), errors };
+}
+
+function scalar(raw, key, errors) {
+  if (raw.startsWith('"')) {
+    if (!/^"(?:[^"\\]|\\.)*"$/.test(raw)) { errors.push(`${key}: เครื่องหมาย " เปิดแล้วไม่ปิด`); return raw; }
+    try { return JSON.parse(raw); } catch { return raw.slice(1, -1); }
+  }
+  if (raw.startsWith("'")) {
+    if (!/^'(?:[^']|'')*'$/.test(raw)) { errors.push(`${key}: เครื่องหมาย ' เปิดแล้วไม่ปิด`); return raw; }
+    return raw.slice(1, -1).replace(/''/g, "'");
+  }
+  if (/^\[.*\]$/.test(raw)) {
+    return raw.slice(1, -1).split(",").map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
+  }
+  if (/^[[\]{}>|*&!%@`#,]/.test(raw) || /^[-?:](?:\s|$)/.test(raw)) {
+    errors.push(`${key}: ค่าขึ้นต้นด้วยอักขระพิเศษของ YAML — ครอบทั้งค่าด้วย "..."`);
+  }
+  if (/:(?:\s|$)/.test(raw)) errors.push(`${key}: มี ": " ในค่าที่ไม่ได้ครอบ "..." — YAML จะอ่านผิด`);
+  if (/\s#/.test(raw)) errors.push(`${key}: มี " #" ซึ่ง YAML ถือเป็นคอมเมนต์ — ครอบทั้งค่าด้วย "..."`);
+  return raw;
+}
+
+// ───────────────────────── reading the KB ─────────────────────────
+
+/** Every file under dir as a forward-slash path relative to dir (marker files skipped). */
+function walkFiles(dir, base = dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkFiles(p, base));
+    else if (e.isFile() && e.name !== MARK && e.name !== OLD_MARK) out.push(p.slice(base.length + 1).replace(/\\/g, "/"));
+  }
+  return out.sort();
+}
+
+export function loadSkills(kb = KB) {
+  const root = join(kb, "skills");
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => {
+      const dir = join(root, d.name);
+      const file = join(dir, "SKILL.md");
+      if (!existsSync(file)) return { folder: d.name, dir, file, missing: true, data: {}, errors: [] };
+      const text = readFileSync(file, "utf8");
+      const { data, body, errors } = parseFrontmatter(text);
+      return { folder: d.name, dir, file, text, body, errors, data: data || {}, lines: text.split(/\r?\n/).length };
+    })
+    .sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+export function loadRules(kb = KB) {
+  const root = join(kb, "rules");
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => {
+      const text = readFileSync(join(root, f), "utf8");
+      const title = (/^#\s+(.+)$/m.exec(text) || [null, f])[1].trim();
+      return { file: f, text, title, lines: text.split(/\r?\n/).length };
+    });
+}
+
+// ───────────────────────── check ─────────────────────────
+
+function scanText(text, where, errors, warnings) {
+  if (SECRET_TEXT.test(text)) errors.push(`${where}: มีข้อความหน้าตาเหมือนคีย์/รหัสลับ — ห้ามเก็บในคลัง`);
+  const p = PERSONAL_PATH.exec(text);
+  if (p) errors.push(`${where}: มี path ของเครื่องจริง (${p[0]}) — ใช้ ~ / %USERPROFILE% / <ชื่อ> แทน`);
+  const e = EMAIL.exec(text);
+  if (e) warnings.push(`${where}: มีอีเมล (${e[0]}) — ตรวจว่าไม่ใช่ข้อมูลส่วนตัว`);
+}
+
+/** Validate every skill and rule. Errors block a commit; warnings are advice. */
+export function validate(kb = KB) {
+  const errors = [];
+  const warnings = [];
+  const skills = loadSkills(kb);
+  const rules = loadRules(kb);
+  const root = join(kb, "skills");
+  if (existsSync(root)) {
+    for (const f of readdirSync(root, { withFileTypes: true })) {
+      if (!f.isDirectory()) errors.push(`skills/${f.name}: ใน skills/ มีได้แต่โฟลเดอร์สกิล`);
+    }
+  }
+  const seen = new Map();
+  for (const s of skills) {
+    const at = `skills/${s.folder}`;
+    if (s.missing) { errors.push(`${at}: ไม่มี SKILL.md`); continue; }
+    for (const e of s.errors) errors.push(`${at}/SKILL.md ${e}`);
+    const { name, description, metadata } = s.data;
+    if (typeof name !== "string" || !name) errors.push(`${at}: ไม่มี name`);
+    else {
+      if (name !== s.folder) errors.push(`${at}: name "${name}" ต้องตรงกับชื่อโฟลเดอร์`);
+      if (!NAME_RE.test(name) || name.length > 64) errors.push(`${at}: name ต้องเป็นตัวเล็ก a-z 0-9 คั่นด้วย - ยาวไม่เกิน 64 ตัว`);
+      const key = name.toLowerCase();
+      if (seen.has(key)) errors.push(`${at}: ชื่อซ้ำกับ skills/${seen.get(key)}`);
+      else seen.set(key, s.folder);
+    }
+    if (typeof description !== "string" || !description.trim()) errors.push(`${at}: ไม่มี description`);
+    else {
+      const len = [...description].length;
+      if (len < 40) errors.push(`${at}: description สั้นไป (${len} ตัว) — บอกว่าทำอะไรและใช้เมื่อไหร่`);
+      if (len > 1024) errors.push(`${at}: description ยาวเกิน 1024 ตัว (${len})`);
+      else if (len > 450) warnings.push(`${at}: description ยาว ${len} ตัว — กินงบรายการสกิลทุก session ลองตัดให้เหลือ ≤450`);
+      if (!/ใช้เมื่อ|ใช้ตอน|ใช้ทุกครั้ง|ใช้กับ|use when/i.test(description)) {
+        warnings.push(`${at}: description ควรบอก "ใช้เมื่อ…" เพื่อให้ Claude เรียกถูกจังหวะ`);
+      }
+    }
+    const cat = metadata && typeof metadata === "object" ? metadata.category : undefined;
+    if (!cat) errors.push(`${at}: ไม่มี metadata.category (${Object.keys(CATEGORIES).join(" | ")} หรือหมวดใหม่แบบ kebab-case)`);
+    else if (typeof cat !== "string" || !NAME_RE.test(cat)) errors.push(`${at}: metadata.category ต้องเป็น kebab-case`);
+    else if (!CATEGORIES[cat]) warnings.push(`${at}: หมวดใหม่ "${cat}" — ถ้าตั้งใจ เพิ่มชื่อไทยใน CATEGORIES ของ tools/kb.mjs`);
+    for (const k of Object.keys(s.data)) if (!KNOWN_KEYS.has(k)) warnings.push(`${at}: frontmatter มี "${k}" ที่ Claude Code ไม่ใช้`);
+    if (s.lines > 500) errors.push(`${at}: SKILL.md ยาว ${s.lines} บรรทัด (เกิน 500) — แยกรายละเอียดเป็นไฟล์ในโฟลเดอร์สกิล`);
+    else if (s.lines > 300) warnings.push(`${at}: SKILL.md ยาว ${s.lines} บรรทัด — ยิ่งยาวยิ่งเปลือง context ทุกครั้งที่ใช้`);
+    if (!/^#\s/m.test(s.body || "")) warnings.push(`${at}: เนื้อหาไม่มีหัวข้อ #`);
+    for (const f of walkFiles(s.dir)) {
+      if (!TEXT_FILE.test(f)) continue;
+      const text = readFileSync(join(s.dir, f), "utf8");
+      if (PLACEHOLDER.test(text)) errors.push(`${at}/${f}: มีตัวแปรแม่แบบ {{...}} ค้าง`);
+      scanText(text, `${at}/${f}`, errors, warnings);
+    }
+  }
+  for (const r of rules) {
+    scanText(r.text, `rules/${r.file}`, errors, warnings);
+    if (r.lines > 120) warnings.push(`rules/${r.file}: ${r.lines} บรรทัด — กฎโหลดทุก session ควรสั้น`);
+  }
+  // Inside this repo the kit must stay inert: a real CLAUDE.md or .claude/ here would be
+  // loaded as live instructions/skills by any Claude session opened on the repo.
+  for (const p of ["kit/.claude", "kit/CLAUDE.md"]) {
+    if (existsSync(join(kb, p))) errors.push(`${p}: ใน kit ต้องชื่อ dot-claude/ และ CLAUDE.md.tmpl (ชื่อจริงทำให้ Claude ที่เปิด repo นี้โหลดเป็นของจริง)`);
+  }
+  return { errors, warnings, skills, rules };
+}
+
+const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
+
+/** CATALOG.md: rules, then skills grouped by category. Deterministic (no dates). */
+export function renderCatalog(skills, rules) {
+  const ok = skills.filter((s) => !s.missing && typeof s.data.name === "string");
+  const byCat = new Map();
+  for (const s of ok) {
+    const c = (s.data.metadata && s.data.metadata.category) || "uncategorized";
+    if (!byCat.has(c)) byCat.set(c, []);
+    byCat.get(c).push(s);
+  }
+  const order = [
+    ...Object.keys(CATEGORIES).filter((c) => byCat.has(c)),
+    ...[...byCat.keys()].filter((c) => !CATEGORIES[c]).sort(),
+  ];
+  const L = [
+    "# สารบัญคลังความรู้ (CATALOG)",
+    "",
+    `> สร้างอัตโนมัติด้วย \`node tools/kb.mjs check\` — ห้ามแก้มือ · สกิล ${ok.length} ตัว · กฎ ${rules.length} ไฟล์`,
+    "> ติดตั้งลงเครื่องด้วย `node tools/kb.mjs sync` → สกิลไปที่ `~/.claude/skills/<ชื่อ>/` · กฎไปที่ `~/.claude/rules/claude-starter/`",
+    "",
+    "## กฎ (โหลดอัตโนมัติทุก session)",
+    "",
+    ...rules.map((r) => `- [${r.file}](rules/${r.file}) — ${r.title}`),
+    "",
+    "## สกิล (Claude เรียกใช้เองเมื่อตรงเรื่อง)",
+    "",
+  ];
+  for (const c of order) {
+    L.push(`### ${CATEGORIES[c] || c}`, "");
+    for (const s of byCat.get(c).sort((a, b) => a.data.name.localeCompare(b.data.name))) {
+      L.push(`- **[${s.data.name}](skills/${s.folder}/SKILL.md)** — ${oneLine(s.data.description)}`);
+    }
+    L.push("");
+  }
+  return L.join("\n").replace(/\n+$/, "\n");
+}
+
+function cmdCheck(flags) {
+  const { errors, warnings, skills, rules } = validate(KB);
+  const file = join(KB, "CATALOG.md");
+  if (!errors.length) {
+    const want = renderCatalog(skills, rules);
+    const have = existsSync(file) ? readFileSync(file, "utf8").replace(/\r\n/g, "\n") : "";
+    if (have !== want) {
+      if (flags.ci) errors.push("CATALOG.md ไม่ตรงกับสกิล/กฎปัจจุบัน — รัน node tools/kb.mjs check แล้ว commit");
+      else { writeFileSync(file, want); console.log("✎ สร้าง CATALOG.md ใหม่แล้ว (commit ไปด้วย)"); }
+    }
+  }
+  for (const w of warnings) console.log(`  ⚠ ${w}`);
+  if (errors.length) {
+    console.log(`✗ ไม่ผ่าน ${errors.length} ข้อ:`);
+    for (const e of errors) console.log(`  ✗ ${e}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`✓ คลังผ่านการตรวจ — สกิล ${skills.length} · กฎ ${rules.length}${warnings.length ? ` · คำแนะนำ ${warnings.length}` : ""}`);
+  }
+}
+
+// ───────────────────────── sync / install ─────────────────────────
+
+function git(dir, args, timeout = 30000) {
+  return execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    timeout,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+  }).trim();
+}
+const firstLine = (e) => String((e && (e.stderr || e.message)) || e).trim().split("\n")[0];
+
+export function headOf(dir) {
+  try { return git(dir, ["rev-parse", "--short", "HEAD"]); } catch { return null; }
+}
+function logBetween(dir, from, to) {
+  try { return git(dir, ["log", "--format=%h %s", `${from}..${to}`]).split("\n").filter(Boolean); } catch { return []; }
+}
+
+/** Fast-forward the clone (rebase only local-only commits); never touches local edits. */
+export function pullKB(kb = KB) {
+  const r = { pulled: [], notes: [] };
+  if (!existsSync(join(kb, ".git"))) { r.notes.push("คลังนี้ไม่ใช่ git clone — ข้ามการดึงของใหม่"); return r; }
+  try {
+    const branch = git(kb, ["symbolic-ref", "--short", "HEAD"]);
+    try { git(kb, ["fetch", "-q", "origin", branch], 45000); } catch (e) {
+      r.notes.push(`! ดึงจาก GitHub ไม่ได้ (เน็ต/สิทธิ์) — ใช้ของในเครื่องไปก่อน: ${firstLine(e)}`);
+      return r;
+    }
+    const [ahead, behind] = git(kb, ["rev-list", "--left-right", "--count", `HEAD...origin/${branch}`]).split(/\s+/).map(Number);
+    if (ahead) r.notes.push(`! มี ${ahead} commit ในเครื่องที่ยังไม่ขึ้น GitHub — ส่งด้วย git -C "${kb}" push`);
+    if (!behind) return r;
+    if (git(kb, ["status", "--porcelain"])) {
+      r.notes.push(`! คลังในเครื่องมีไฟล์ที่แก้ค้าง — ยังไม่ดึงของใหม่ ${behind} commit (commit หรือเก็บของค้างก่อน แล้ว sync ใหม่)`);
+      return r;
+    }
+    const before = git(kb, ["rev-parse", "HEAD"]);
+    try {
+      git(kb, ahead ? ["rebase", "-q", `origin/${branch}`] : ["merge", "-q", "--ff-only", `origin/${branch}`], 60000);
+    } catch (e) {
+      try { git(kb, ["rebase", "--abort"]); } catch { /* not rebasing */ }
+      r.notes.push(`! รวมของใหม่ไม่ได้: ${firstLine(e)} — ต้อง git pull --rebase เอง`);
+      return r;
+    }
+    r.pulled = logBetween(kb, before, "HEAD");
+  } catch (e) {
+    r.notes.push(`! git: ${firstLine(e)}`);
+  }
+  return r;
+}
+
+function sameTree(a, b) {
+  const fa = walkFiles(a);
+  const fb = walkFiles(b);
+  return fa.length === fb.length && fa.every((f, i) => f === fb[i] && readFileSync(join(a, f)).equals(readFileSync(join(b, f))));
+}
+
+function markDir(dir) {
+  const f = join(dir, MARK);
+  if (!existsSync(f)) {
+    writeFileSync(f, `Installed by claude-starter (tools/kb.mjs sync). Edit the knowledge base, not this copy:\n${REPO_URL}\n`);
+  }
+}
+
+function pruneEmptyDirs(dir, isRoot = true) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) pruneEmptyDirs(join(dir, e.name), false);
+  if (!isRoot && !readdirSync(dir).length) { try { rmdirSync(dir); } catch { /* busy — harmless */ } }
+}
+
+// Update files in place instead of deleting the folder: Claude Code watches skill
+// folders, and on Windows a watched folder cannot always be removed or renamed.
+function mirrorDir(from, to) {
+  mkdirSync(to, { recursive: true });
+  const want = new Set(walkFiles(from));
+  for (const f of walkFiles(to)) if (!want.has(f)) rmSync(join(to, f), { force: true });
+  for (const f of want) {
+    const a = join(from, f);
+    const b = join(to, f);
+    if (existsSync(b) && readFileSync(a).equals(readFileSync(b))) continue;
+    mkdirSync(dirname(b), { recursive: true });
+    copyFileSync(a, b);
+  }
+  pruneEmptyDirs(to);
+  rmSync(join(to, OLD_MARK), { force: true });
+  markDir(to);
+}
+
+function removeDir(dir) {
+  try { rmSync(dir, { recursive: true, force: true }); } catch {
+    // Folder held open (watcher): empty it, so no SKILL.md is left for Claude to load.
+    for (const f of [...walkFiles(dir), MARK, OLD_MARK]) rmSync(join(dir, f), { force: true });
+  }
+}
+
+/**
+ * Install skills/<name>/ into <home>/skills/<name>/.
+ * Ours (MARK) → updated when different · old library (OLD_MARK) → adopted ·
+ * unmarked same name → the owner's own: left alone (conflict) ·
+ * ours but gone from the KB → removed · names in `skip` (failed check) → not touched.
+ */
+export function installSkills(kb, home, skip = new Set()) {
+  const dst = join(home, "skills");
+  const rep = { added: [], updated: [], adopted: [], removed: [], unchanged: [], conflicts: [], failed: [] };
+  mkdirSync(dst, { recursive: true });
+  const names = loadSkills(kb).filter((s) => !s.missing).map((s) => s.folder);
+  for (const name of names) {
+    if (skip.has(name)) continue;
+    const from = join(kb, "skills", name);
+    const to = join(dst, name);
+    try {
+      if (!existsSync(to)) { mirrorDir(from, to); rep.added.push(name); continue; }
+      const ours = existsSync(join(to, MARK));
+      const old = existsSync(join(to, OLD_MARK));
+      if (!ours && !old) { rep.conflicts.push(name); continue; }
+      if (sameTree(from, to) && ours) { rep.unchanged.push(name); continue; }
+      mirrorDir(from, to);
+      (ours ? rep.updated : rep.adopted).push(name);
+    } catch (e) {
+      rep.failed.push(`${name} (${firstLine(e)})`);
+    }
+  }
+  for (const d of readdirSync(dst, { withFileTypes: true })) {
+    if (!d.isDirectory() || names.includes(d.name)) continue;
+    const p = join(dst, d.name);
+    if (existsSync(join(p, MARK))) { removeDir(p); rep.removed.push(d.name); }
+  }
+  return rep;
+}
+
+/** Mirror rules/*.md into <home>/rules/claude-starter/ (a folder this tool owns). */
+export function installRules(kb, home) {
+  const dst = join(home, "rules", RULES_SUBDIR);
+  const rep = { added: [], updated: [], removed: [], unchanged: [], conflict: false };
+  if (existsSync(dst) && !existsSync(join(dst, MARK)) && readdirSync(dst).length) { rep.conflict = true; return rep; }
+  mkdirSync(dst, { recursive: true });
+  const files = loadRules(kb).map((r) => r.file);
+  for (const f of files) {
+    const a = join(kb, "rules", f);
+    const b = join(dst, f);
+    if (!existsSync(b)) { copyFileSync(a, b); rep.added.push(f); }
+    else if (!readFileSync(a).equals(readFileSync(b))) { copyFileSync(a, b); rep.updated.push(f); }
+    else rep.unchanged.push(f);
+  }
+  for (const f of readdirSync(dst)) {
+    if (f.endsWith(".md") && !files.includes(f)) { rmSync(join(dst, f), { force: true }); rep.removed.push(f); }
+  }
+  markDir(dst);
+  return rep;
+}
+
+function readState(kb) {
+  try { return JSON.parse(readFileSync(join(kb, STATE_FILE), "utf8")); } catch { return {}; }
+}
+function writeState(kb, st) {
+  try { writeFileSync(join(kb, STATE_FILE), `${JSON.stringify(st, null, 2)}\n`); } catch { /* read-only clone */ }
+}
+
+/** Pull + install. Returns null when skipped by ifOlderHours. */
+export function sync({ kb = KB, home = claudeHome(), pull = true, ifOlderHours = null } = {}) {
+  const state = readState(kb);
+  if (ifOlderHours != null && state.lastSync && Date.now() - Date.parse(state.lastSync) < ifOlderHours * 3600e3) return null;
+  const fetched = pull ? pullKB(kb) : { pulled: [], notes: [] };
+  const head = headOf(kb);
+  const { errors } = validate(kb);
+  const broken = new Set(errors.map((e) => (/^skills\/([^/\s:]+)/.exec(e) || [])[1]).filter(Boolean));
+  const skills = installSkills(kb, home, broken);
+  const rules = installRules(kb, home);
+  const since = state.lastHead && head && state.lastHead !== head ? logBetween(kb, state.lastHead, head) : [];
+  writeState(kb, { lastSync: new Date().toISOString(), lastHead: head || state.lastHead || null });
+  const total = loadSkills(kb).filter((s) => !s.missing).length;
+  return { head, first: !state.lastSync, fetched, since, skills, rules, broken: [...broken], total };
+}
+
+const names = (xs, max = 6) => (xs.length ? ` (${xs.slice(0, max).join(", ")}${xs.length > max ? ` +${xs.length - max}` : ""})` : "");
+function counts(rep) {
+  const parts = [];
+  if (rep.added && rep.added.length) parts.push(`เพิ่ม ${rep.added.length}${names(rep.added)}`);
+  if (rep.updated && rep.updated.length) parts.push(`อัปเดต ${rep.updated.length}${names(rep.updated)}`);
+  if (rep.adopted && rep.adopted.length) parts.push(`รับช่วงจากคลังเดิม ${rep.adopted.length}${names(rep.adopted)}`);
+  if (rep.removed && rep.removed.length) parts.push(`ถอด ${rep.removed.length}${names(rep.removed)}`);
+  return parts.join(", ");
+}
+
+export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = {}) {
+  const s = r.skills;
+  const ru = r.rules;
+  const skillsChanged = s.added.length + s.updated.length + s.adopted.length + s.removed.length;
+  const rulesChanged = ru.added.length + ru.updated.length + ru.removed.length;
+  const notes = [...r.fetched.notes];
+  if (s.conflicts.length) notes.push(`! มีสกิลชื่อเดียวกันที่เจ้าของสร้างเองใน ~/.claude/skills — ไม่ทับ: ${s.conflicts.join(", ")}`);
+  if (s.failed.length) notes.push(`! ติดตั้งสกิลไม่สำเร็จ: ${s.failed.join(", ")}`);
+  if (r.broken.length) notes.push(`! สกิลที่ตรวจไม่ผ่าน ไม่ได้ติดตั้ง/อัปเดต: ${r.broken.join(", ")} (รัน node tools/kb.mjs check)`);
+  if (ru.conflict) notes.push(`! มีโฟลเดอร์ ~/.claude/rules/${RULES_SUBDIR} ที่ไม่ได้มาจากคลัง — ไม่ทับ`);
+  if (quiet) {
+    if (!skillsChanged && !rulesChanged && !r.since.length && !notes.length) return "";
+    const parts = [];
+    if (r.since.length) parts.push(`ของใหม่ ${r.since.length} commit: ${r.since.slice(0, 3).map((l) => l.replace(/^\S+ /, "")).join(" · ")}`);
+    if (skillsChanged) parts.push(`สกิล ${counts(s)}`);
+    if (rulesChanged) parts.push(`กฎ ${counts(ru)} (มีผลกับ session ใหม่)`);
+    return [`📚 คลังกลาง${parts.length ? `อัปเดต — ${parts.join(" · ")}` : " claude-starter:"}`, ...notes].join("\n");
+  }
+  const L = [`📚 คลังกลาง claude-starter @ ${r.head || "?"} · ${kb}`];
+  if (r.first) L.push("- ติดตั้งครั้งแรกบนเครื่องนี้");
+  if (r.since.length) {
+    L.push(`- ของใหม่ตั้งแต่ sync ครั้งก่อน (${r.since.length} commit):`);
+    for (const l of r.since.slice(0, 10)) L.push(`    · ${l}`);
+  }
+  L.push(`- สกิล ${r.total} ตัว → ${join(home, "skills")}: ${counts(s) || "ไม่มีอะไรเปลี่ยน"}`);
+  const rulesTotal = ru.added.length + ru.updated.length + ru.unchanged.length;
+  L.push(`- กฎ ${rulesTotal} ไฟล์ → ${join(home, "rules", RULES_SUBDIR)}: ${counts(ru) || "ไม่มีอะไรเปลี่ยน"}` +
+    (rulesChanged ? " ← มีผลกับ session ใหม่ (session นี้: อ่าน rules/*.md ในคลังเอง)" : ""));
+  for (const n of notes) L.push(`- ${n}`);
+  L.push(`- สารบัญ: ${join(kb, "CATALOG.md")}`);
+  return L.join("\n");
+}
+
+function cmdSync(flags) {
+  const r = sync({ pull: !flags["no-pull"], ifOlderHours: flags["if-older"] != null ? Number(flags["if-older"]) : null });
+  if (!r) return;
+  const text = formatSync(r, { quiet: !!flags.quiet });
+  if (text) console.log(text);
+}
+
+// ───────────────────────── new / adopt ─────────────────────────
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+function userName() {
+  try { return process.env.USERNAME || userInfo().username; } catch { return "me"; }
+}
+
+const portFree = (port) => new Promise((ok) => {
+  const s = createServer();
+  s.once("error", () => ok(false));
+  s.listen(port, "127.0.0.1", () => s.close(() => ok(true)));
+});
+
+/** TODO-board port: stable per project name in 8800–8989, skipping ports in use. */
+export async function pickPort(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 100000;
+  let port = 8800 + (h % 190);
+  for (let n = 0; n < 200 && !(await portFree(port)); n++) port++;
+  return port;
+}
+
+function mergeGitignore(from, dest) {
+  const have = new Set(readFileSync(dest, "utf8").split(/\r?\n/).map((l) => l.trim()));
+  const add = readFileSync(from, "utf8").split(/\r?\n/).map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !have.has(l));
+  if (add.length) appendFileSync(dest, `\r\n# --- claude-starter kit ---\r\n${add.join("\r\n")}\r\n`);
+  return add.length > 0;
+}
+
+function gitIdentity(dir) {
+  const r = spawnSync("git", ["-C", dir, "config", "user.email"], { encoding: "utf8" });
+  return r.status === 0 && r.stdout.trim() ? [] : ["-c", "user.name=claude-starter", "-c", "user.email=starter@localhost.invalid"];
+}
+
+/**
+ * Copy kit/ into a new (or, with existing: true, an existing) project folder:
+ * dot-claude/ → .claude/, *.tmpl → filled in and renamed. Existing files are never
+ * overwritten (.gitignore gets the missing lines; an existing CLAUDE.md gets an
+ * import of CLAUDE.starter.md for the kickoff to merge). Then git init + commit
+ * (+ push when a remote is given) and the kit's own self-test.
+ */
+export async function createProject(o) {
+  const kb = o.kb || KB;
+  let name = o.name;
+  let target;
+  if (o.existing) {
+    if (!o.path || !existsSync(o.path) || !statSync(o.path).isDirectory()) throw new Error(`ไม่พบโฟลเดอร์: ${o.path || "(ไม่ได้ระบุ)"}`);
+    target = resolve(o.path);
+    name = name || basename(target);
+  } else {
+    if (!name) throw new Error("ต้องระบุชื่อโปรเจกต์ เช่น node tools/kb.mjs new MyApp");
+    target = resolve(o.parent || join(homedir(), "Downloads", "ClaudeWork"), name);
+    if (existsSync(target) && readdirSync(target).length) {
+      throw new Error(`${target} มีอยู่แล้วและไม่ว่าง — ถ้าเป็นโปรเจกต์เดิมใช้: node tools/kb.mjs adopt "${target}"`);
+    }
+  }
+  if (/["\\/:*?<>|]/.test(name)) throw new Error('ชื่อโปรเจกต์ห้ามมี " \\ / : * ? < > |');
+
+  const port = await pickPort(name);
+  const vars = {
+    PROJECT_NAME: name,
+    DATE: today(),
+    MACHINE_NAME: o.machine || `เครื่อง ${userName()}`,
+    COMPUTERNAME: process.env.COMPUTERNAME || hostname(),
+    BOARD_PORT: String(port),
+    KB_VERSION: headOf(kb) || "local",
+  };
+  const fill = (s) => s.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+
+  mkdirSync(target, { recursive: true });
+  const kit = join(kb, "kit");
+  const written = [];
+  const kept = [];
+  for (const rel of walkFiles(kit)) {
+    let out = rel.replace(/^dot-claude\//, ".claude/");
+    const templated = out.endsWith(".tmpl");
+    if (templated) out = out.slice(0, -".tmpl".length);
+    const from = join(kit, rel);
+    const dest = join(target, out);
+    if (existsSync(dest)) {
+      if (out === ".gitignore") {
+        if (mergeGitignore(from, dest)) written.push(out);
+        kept.push(".gitignore (เติมบรรทัดที่ขาด)");
+      } else if (out === "CLAUDE.md") {
+        if (!readFileSync(dest, "utf8").includes("@CLAUDE.starter.md")) {
+          writeFileSync(join(target, "CLAUDE.starter.md"), fill(readFileSync(from, "utf8")));
+          appendFileSync(dest, "\r\n\r\n<!-- KICKOFF-PENDING: merge CLAUDE.starter.md into this file, then delete it and this line (skill project-kickoff) -->\r\n@CLAUDE.starter.md\r\n");
+          written.push("CLAUDE.starter.md", "CLAUDE.md");
+        }
+        kept.push("CLAUDE.md (เพิ่ม @CLAUDE.starter.md ให้ kickoff รวมทีหลัง)");
+      } else {
+        kept.push(out);
+      }
+      continue;
+    }
+    mkdirSync(dirname(dest), { recursive: true });
+    if (templated) writeFileSync(dest, fill(readFileSync(from, "utf8")));
+    else copyFileSync(from, dest);
+    written.push(out);
+  }
+
+  // ── git ──
+  const notes = [];
+  const hadGit = existsSync(join(target, ".git"));
+  const run = (args) => {
+    const r = spawnSync("git", ["-C", target, ...gitIdentity(target), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return { ok: r.status === 0, out: `${r.stdout || ""}${r.stderr || ""}`.trim() };
+  };
+  if (!hadGit) {
+    const r = run(["init", "-q", "-b", "main"]);
+    if (!r.ok) throw new Error(`git init ไม่สำเร็จ: ${r.out}`);
+  }
+  const branch = run(["symbolic-ref", "--short", "HEAD"]).out;
+  if (branch && branch !== "main") notes.push(`! branch ปัจจุบันคือ '${branch}' — hook ซิงก์เฉพาะ branch ใน harness.json ("main") แก้ที่นั่นถ้าต้องการ`);
+  // New project: everything here is ours. Existing project: stage only what the kit
+  // wrote — never the owner's own uncommitted work.
+  if (o.existing) { if (written.length) run(["add", "--", ...written]); } else run(["add", "-A"]);
+  const msg = o.existing ? "Add claude-starter kit" : "Initial project from claude-starter";
+  const c = run(["commit", "-q", "-m", msg]);
+  const committed = c.ok ? msg : null;
+  if (!c.ok && !/nothing (added )?to commit|no changes added/i.test(c.out)) notes.push(`! commit ไม่สำเร็จ: ${c.out.split("\n")[0]}`);
+  let pushed = null;
+  if (o.remote) {
+    if (!run(["remote"]).out.split(/\r?\n/).includes("origin")) run(["remote", "add", "origin", o.remote]);
+    const p = run(["push", "-q", "-u", "origin", "HEAD:main"]);
+    pushed = p.ok ? true : p.out.split("\n")[0] || "push failed";
+  }
+  if (o.existing && !hadGit) notes.push("! โฟลเดอร์นี้เพิ่ง git init — ไฟล์เดิมของเจ้าของยังไม่ได้ commit: ตรวจ .gitignore (ความลับ/ไฟล์ใหญ่) ก่อน");
+  if (o.existing && kept.includes(".claude/settings.json")) notes.push("! มี .claude/settings.json อยู่แล้ว — hook ซิงก์ของ kit ยังไม่ทำงาน: รวม hooks จาก kit/dot-claude/settings.json เข้าไป (ถามเจ้าของก่อน)");
+
+  // ── the kit's self-test (hooks against a throwaway git repo, TODO board) ──
+  let test = "skipped";
+  if (!o.skipTest) {
+    const r = spawnSync(process.execPath, ["--test", "scripts/**/*.test.mjs"], { cwd: target, encoding: "utf8", timeout: 300000 });
+    test = r.status === 0 ? "passed" : `${r.stdout || ""}${r.stderr || ""}`.trim().split("\n").slice(-25).join("\n");
+  }
+  return { target, name, port, written, kept, committed, pushed, test, notes };
+}
+
+async function cmdNew(flags, existing, positional) {
+  const r = await createProject({
+    existing,
+    name: existing ? flags.name : positional,
+    path: existing ? positional : undefined,
+    parent: flags.parent,
+    remote: flags.remote,
+    machine: flags.machine,
+    skipTest: !!flags["skip-test"],
+  });
+  const L = [`✅ ${existing ? "ใส่ kit ของคลังกลางให้" : "สร้าง"}โปรเจกต์ "${r.name}" แล้ว → ${r.target}`];
+  L.push(`- ไฟล์จาก kit: ${r.written.length} ไฟล์` + (r.kept.length ? ` · ไม่ทับของเดิม: ${r.kept.join(", ")}` : ""));
+  L.push(`- git: ${r.committed ? `commit "${r.committed}"` : "ไม่มีอะไรให้ commit"} · push: ` +
+    (r.pushed === true ? "✓ origin" : r.pushed ? `! ไม่ผ่าน — ${r.pushed} (สร้าง repo ว่างบน GitHub ก่อน / ตรวจสิทธิ์)` : "ยังไม่มี remote"));
+  L.push(`- TODO board: todo-board.bat → http://localhost:${r.port}`);
+  L.push(`- test ของ harness: ${r.test === "passed" ? "ผ่าน ✓" : r.test === "skipped" ? "ข้าม" : `! ไม่ผ่าน\n${r.test}`}`);
+  for (const n of r.notes) L.push(`- ${n}`);
+  L.push("ต่อไป: skill project-kickoff — ย้าย session, ตั้งโครงตาม stack, เติม CLAUDE.md / docs / TODO / log");
+  console.log(L.join("\n"));
+  if (r.test !== "passed" && r.test !== "skipped") process.exitCode = 1;
+}
+
+// ───────────────────────── CLI ─────────────────────────
+
+const USAGE = `claude-starter — คลังความรู้ส่วนกลาง (${REPO_URL})
+
+  node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <ชม.>]   ดึงของใหม่ + ติดตั้งสกิล/กฎลง ~/.claude
+  node tools/kb.mjs check [--ci]                                      ตรวจทุกสกิล/กฎ + สร้าง CATALOG.md
+  node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
+  node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]`;
+
+const VALUE_FLAGS = new Set(["parent", "remote", "machine", "if-older", "name"]);
+
+function parseArgs(argv) {
+  const flags = {};
+  const pos = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      if (VALUE_FLAGS.has(k) && i + 1 < argv.length) flags[k] = argv[++i];
+      else flags[k] = true;
+    } else pos.push(a);
+  }
+  return { flags, pos };
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const { flags, pos } = parseArgs(rest);
+  if (cmd === "sync") return cmdSync(flags);
+  if (cmd === "check") return cmdCheck(flags);
+  if (cmd === "new") return cmdNew(flags, false, pos[0]);
+  if (cmd === "adopt") return cmdNew(flags, true, pos[0]);
+  console.log(USAGE);
+  if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 1;
+}
+
+const self = fileURLToPath(import.meta.url);
+const invoked = process.argv[1] ? resolve(process.argv[1]) : "";
+const isMain = process.platform === "win32" ? invoked.toLowerCase() === self.toLowerCase() : invoked === self;
+if (isMain) {
+  main().catch((e) => {
+    console.error(`✗ ${e.message}`);
+    process.exitCode = 1;
+  });
+}

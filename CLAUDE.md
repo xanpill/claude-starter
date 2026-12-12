@@ -1,0 +1,13 @@
+# claude-starter — กติกาเมื่อแก้ repo นี้
+
+repo นี้คือคลังความรู้ส่วนกลาง ไม่ใช่โปรเจกต์โปรแกรม — ภาพรวมอยู่ใน `README.md` · วิธีเพิ่มความรู้: skill `kb-contribute`
+
+- ก่อน commit: `node tools/kb.mjs check` (ต้องไม่มี ✗ และ commit `CATALOG.md` ที่สร้างใหม่ไปด้วย) · แก้ `tools/` หรือ `kit/` → `node --test` ต้องผ่าน
+- `kit/` ต้อง "ไม่มีผล" ใน repo นี้: ใช้ `dot-claude/` แทน `.claude/` และ `*.tmpl` แทน `CLAUDE.md` ฯลฯ —
+  ถ้าใช้ชื่อจริง Claude ที่เปิด repo นี้จะโหลดเป็นกฎ/สกิลจริง (`check` จับให้)
+- ตัวแปรใน `*.tmpl` (เติมโดย `kb.mjs new` / `adopt`): `{{PROJECT_NAME}}` `{{DATE}}` `{{MACHINE_NAME}}` `{{COMPUTERNAME}}` `{{BOARD_PORT}}` `{{KB_VERSION}}`
+- สกิล/กฎห้ามมี: ความลับ, path ของเครื่องจริง, อีเมลหรือข้อมูลส่วนตัว, ชื่อโปรเจกต์/ลูกค้า — ใช้ `~`, `%USERPROFILE%`, `<ชื่อ>` แทน
+- แก้ `rules/*.md` = เปลี่ยนพฤติกรรม Claude ทุกโปรเจกต์ทุกเครื่อง → ถามเจ้าของก่อน (เว้นแต่เจ้าของสั่งเอง) · กฎโหลดทุก session ต้องสั้น
+- ข้อความ commit: `skill: <ชื่อ> — …` (สกิลใหม่) · `skill(<ชื่อ>): …` (แก้สกิล) · `rules: …` · `kit: …` · `tools: …` · `docs: …`
+- push แล้ว → `node ~/.claude-starter/tools/kb.mjs sync` ให้เครื่องนี้ได้ของใหม่ทันที
+  (แก้จาก clone อื่นที่ไม่ใช่ `~/.claude-starter` → sync จะดึงของที่ push แล้วมาเอง)

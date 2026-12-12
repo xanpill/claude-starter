@@ -1,54 +1,72 @@
-# ClaudeStarter — ชุดตั้งต้นโปรเจกต์สำหรับทำงานกับ Claude Code
+# claude-starter — คลังความรู้ส่วนกลางสำหรับ Claude
 
-ยกระบบที่ใช้กับ Automade มาทำเป็นแบบกลางที่ใช้กับโปรแกรมอะไรก็ได้ (เว็บ, แอปเดสก์ท็อป, สคริปต์, บอท ฯลฯ)
-สร้างโปรเจกต์ใหม่แล้ว Claude จะรู้กติกาการทำงานทันที จดความรู้ลง git เอง และซิงก์ข้ามเครื่องได้
+> 🤖 **Claude: เริ่มตรงนี้** — repo นี้เป็น **private** (เปิดผ่าน WebFetch ไม่ได้) ใช้ git ที่ login GitHub ไว้ในเครื่อง:
+> 1. ยังไม่มีโฟลเดอร์ `~/.claude-starter` → `git clone https://github.com/xanpill/claude-starter.git ~/.claude-starter`
+> 2. `node ~/.claude-starter/tools/kb.mjs sync` — ดึงของใหม่ + ติดตั้งสกิลลง `~/.claude/skills/` และกฎลง `~/.claude/rules/claude-starter/`
+> 3. ทำตาม `~/.claude-starter/skills/claude-starter/SKILL.md` — รายงานสั้นๆ แล้วถามเจ้าของทีละขั้นว่าจะทำอะไรต่อ
 
-**ที่เก็บส่วนกลาง:** https://github.com/xanpill/claude-starter (Private) — ไม่ผูกกับโปรเจกต์ไหน
-- เครื่องอื่น: `git clone https://github.com/xanpill/claude-starter.git` แล้วใช้ได้เลย · อัปเดตตัวแม่แบบ: `git pull`
-- แก้ตัวแม่แบบแล้ว: รัน test (ข้างล่าง) → commit → `git push` (repo นี้ไม่มี hook ซิงก์อัตโนมัติ)
+คลังนี้รวม **กฎการทำงาน** กับ **สกิลที่พิสูจน์แล้ว** จากทุกโปรเจกต์ ใช้ร่วมกันทุกโปรเจกต์ ทุกเครื่อง
+และฉลาดขึ้นเรื่อยๆ: โปรเจกต์ไหนได้ความรู้ใหม่ที่ใช้ซ้ำได้ Claude เพิ่มเข้าคลังเอง (เจ้าของอนุญาตไว้แล้ว)
 
-## วิธีใช้
-| ต้องการ | ทำ |
+## ใช้ยังไง
+พิมพ์บอก Claude (แอป Claude แท็บ Code หรือ Claude Code CLI):
+
+| อยากทำ | พิมพ์ |
 |---|---|
-| **เริ่มโปรเจกต์ใหม่** | ดับเบิลคลิก `new-project.bat` → ใส่ชื่อ, โฟลเดอร์ (ค่าเริ่มต้น `Downloads\ClaudeWork`), URL GitHub (เว้นว่างได้) |
-| **ใส่ระบบนี้ให้โปรเจกต์เดิม** | ดับเบิลคลิก `add-to-existing.bat` → ใส่ path โฟลเดอร์ (ไม่เขียนทับไฟล์ที่มีอยู่, เติม `.gitignore` ให้) |
-| จากนั้น | เปิด Claude Code ที่โฟลเดอร์โปรเจกต์ แล้วพิมพ์ **"เริ่มโปรเจกต์"** → Claude ใช้ skill `kickoff` ถามว่าจะทำอะไร เลือก stack ตั้ง test แล้วเติมเอกสารให้ครบ |
+| **เริ่มโปรเจกต์ใหม่** | `ไปอ่านคลังความรู้ส่วนกลางที่ https://github.com/xanpill/claude-starter` → Claude อ่านเสร็จแล้วถามทีละขั้น |
+| ใช้คลังกับโปรเจกต์ที่มีอยู่ | เปิด Claude ที่โฟลเดอร์โปรเจกต์ แล้วพิมพ์ประโยคเดียวกัน → เลือก "ใช้คลังกับโปรเจกต์ที่มีอยู่" |
+| เก็บความรู้เข้าคลัง | "เก็บเข้าคลัง" / "ทำเป็นสกิล" — ปกติ Claude เสนอเองเมื่อจบงานที่ได้ความรู้ใหม่ |
+| ดูว่าคลังมีอะไร | "ในคลังมีอะไร" หรือเปิด [CATALOG.md](CATALOG.md) |
 
-> หน้าต่างดำถามเป็นภาษาอังกฤษ (cmd แสดงภาษาไทยไม่ได้ ขึ้นเป็นสี่เหลี่ยม): `Project name` → `Create it inside folder` → `Short name for this PC` → `Git remote URL`
-> กด Enter = ใช้ค่าในวงเล็บ [ ] · **ชื่อโปรเจกต์ใช้ภาษาอังกฤษ** (เป็นชื่อโฟลเดอร์ด้วย)
-
-ใช้แบบไม่ถามก็ได้:
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name MyApp -Parent D:\Work -Remote https://github.com/xanpill/myapp.git -NoPrompt
+**เครื่องใหม่ที่ยังไม่เคยใช้คลัง** — Claude ยังไม่รู้จักคลัง และเปิดลิงก์ private ไม่ได้ ให้พิมพ์แบบเต็ม:
 ```
-> ถ้าใส่ URL GitHub: ต้องสร้าง repo **ว่าง** บน GitHub ก่อน (ไม่ติ๊ก README) ไม่งั้น push ครั้งแรกไม่ผ่าน — ผูกทีหลังได้ด้วย
-> `git remote add origin <url>` แล้วจบเทิร์นของ Claude สักครั้ง (hook push ให้เอง)
+ไปอ่านคลังความรู้ส่วนกลางที่ https://github.com/xanpill/claude-starter (repo private: git clone ไปที่ ~/.claude-starter แล้วทำตาม README)
+```
+ครั้งแรก Claude จะ clone คลังไว้ที่ `%USERPROFILE%\.claude-starter` แล้วติดตั้งสกิล/กฎให้ — หลังจากนั้นทุก session บนเครื่องนั้นรู้จักคลังเอง
+(พิมพ์แค่ "อ่านคลังกลาง" ก็พอ) · กฎที่เพิ่งติดตั้งมีผลเต็มที่ตั้งแต่ session ถัดไป
 
-## ในโปรเจกต์ที่สร้างได้อะไรบ้าง
-| ไฟล์ | หน้าที่ |
+## เริ่มโปรเจกต์ใหม่ทีละขั้น (skill `project-kickoff`)
+**1** ไอเดีย → **2** รูปแบบ → **3** ขอบเขตรุ่นแรก → **4** เทคโนโลยี → **5** ตั้งโปรเจกต์ → **6** แผนงาน
+- ถามทีละขั้น ขั้นละไม่เกิน 4 คำถาม มีตัวเลือกแนะนำ — ไม่สร้างไฟล์ใดๆ จนเจ้าของตอบ "สร้างเลย"
+- ขั้น 5 สร้างโฟลเดอร์ (ค่าเริ่มต้น `Downloads\ClaudeWork\<ชื่อ>`) จาก `kit/` + git + GitHub (ถ้ามี repo ว่าง) แล้วตั้งโครงตาม stack
+- จบเมื่อโปรเจกต์รันได้ test ผ่าน และมีแผน milestone ใน `TODO.md`
+
+## ในคลังมีอะไร
+| ที่ | คืออะไร |
 |---|---|
-| `CLAUDE.md` | กติกาการทำงาน (ตอบไทย, test ก่อน commit, กฎเหล็ก TODO, ห้ามแก้นอกเรื่อง, ความลับอยู่ใน .env) + ช่องให้ kickoff เติมข้อมูลโปรเจกต์ |
-| `.claude/rules/shared-knowledge.md` | ความรู้ต้องอยู่ใน git · ส่งเองได้ ยกเว้นเรื่องสำคัญถามก่อน (`.git/HOLD_NOTES`) |
-| `.claude/skills/kickoff/` | ขั้นตอนเริ่มโปรเจกต์: สัมภาษณ์ → เลือก stack → ตั้ง test/dev → เติม CLAUDE.md, docs, TODO |
-| `.claude/skills/desktop-release-updater/` | โครงสร้างกลางของแอปเดสก์ท็อป Windows: แพ็คแบบโฟลเดอร์ + ตัวติดตั้งรายผู้ใช้, ปล่อยเวอร์ชันด้วย manifest ที่เซ็น, อัปเดตตัวเองในแอป, แยกตัวพัฒนากับตัวที่ติดตั้ง — เน้นโครงสร้าง/เหตุผล หน้าตาออกแบบใหม่ตามแต่ละแอป |
-| `.claude/settings.json` | hook **SessionStart** (ดึงของใหม่ + เตือนให้อ่าน log/TODO) และ **Stop** (commit + push อัตโนมัติ กันไฟล์/ข้อความลับ) |
-| `.claude/launch.json` | ให้แอป Claude เปิด TODO board / dev server ได้ (kickoff เพิ่ม dev server ให้) |
-| `harness.json` | ชื่อโปรเจกต์, branch, port ของ board (ต่างกันทุกโปรเจกต์ เปิดพร้อมกันได้), `autoSync`, รายชื่อเครื่อง |
-| `log.md` / `TODO.md` / `docs/ARCHITECTURE.md` | บันทึกเรื่องสำคัญ / งานค้างทั้งหมด / ภาพรวมระบบ |
-| `todo-board.bat` + `scripts/todo-board/` | หน้าเว็บติ๊ก/คอมเมนต์ TODO, สั่งงาน Claude, อนุมัติข้อความสำคัญ (ใช้ Node อย่างเดียว) |
-| `.gitignore`, `.gitattributes`, `.env.example`, `CLAUDE.local.md.example` | กันความลับหลุด, line ending, ตัวอย่างค่าที่ต้องตั้ง, โน้ตเฉพาะเครื่อง |
+| `skills/<ชื่อ>/SKILL.md` | สกิล — ติดตั้งไปที่ `~/.claude/skills/` แล้ว Claude เรียกใช้เองเมื่อตรงเรื่อง |
+| `rules/*.md` | กฎกลาง — ติดตั้งไปที่ `~/.claude/rules/claude-starter/` โหลดทุก session ทุกโปรเจกต์ |
+| [`CATALOG.md`](CATALOG.md) | สารบัญสกิลและกฎ (สร้างอัตโนมัติ ห้ามแก้มือ) |
+| `kit/` | โครงโปรเจกต์ใหม่: hook ซิงก์ git หลายเครื่อง, TODO board, แม่แบบ CLAUDE.md / TODO / log (`dot-claude/` = `.claude/`, `*.tmpl` = ไฟล์ที่เติมค่าตอนสร้าง) |
+| `tools/kb.mjs` | `sync` ติดตั้ง · `check` ตรวจ + สร้างสารบัญ · `new` / `adopt` สร้างโปรเจกต์จาก kit |
+| `templates/skill-template.md` | แม่แบบสกิลใหม่ |
+| `docs/rejected.md` | ความรู้ที่เจ้าของไม่รับ (กันเสนอซ้ำ) |
 
-test ของ harness: `node --test "scripts/**/*.test.mjs"` (24 ข้อ รวมทดสอบ commit/push จริงกับ repo จำลอง) — สคริปต์สร้างโปรเจกต์รันให้ทุกครั้ง
+## คลังฉลาดขึ้นยังไง
+1. กฎ `rules/learning.md` (โหลดทุก session): จบฟีเจอร์ / แก้บั๊กยาก / จบ milestone → Claude ถามตัวเองว่าได้ความรู้ที่
+   **พิสูจน์แล้ว · ใช้ซ้ำได้ · ไม่ชัดเอง · คลังยังไม่มี** หรือเปล่า
+2. ครบทุกข้อ → skill `kb-contribute`: เขียนสกิล → `kb.mjs check` → commit → push → sync
+3. สิทธิ์: **เพิ่มสกิลใหม่ / ข้อกับดัก = ทำได้เลยแล้วบอกเจ้าของ** · แก้สกิลเดิม กฎ kit tools = ถามก่อน · ไม่ลบเอง
+4. เครื่องอื่นได้ของใหม่เมื่อสั่ง "อ่านคลังกลาง" และทุกครั้งที่เปิด session ในโปรเจกต์ที่สร้างจาก kit (hook อัปเดตให้อย่างมากทุก 12 ชม.)
 
-## ใช้ 2 เครื่อง
-1. เครื่องแรก: สร้างโปรเจกต์พร้อม URL GitHub
-2. เครื่องที่สอง: `git clone <url>` แล้วเพิ่มชื่อเครื่องใน `harness.json` → `machines` (`"ชื่อคอมพิวเตอร์": "เครื่อง …"` — ดูชื่อคอมด้วย `hostname`)
-3. เปิด Claude ที่โฟลเดอร์นั้น — hook ซิงก์กันเองทุกครั้งที่เริ่ม/จบเทิร์น
+## เครื่องที่ต้องมี
+- git ที่ login GitHub แล้ว (เข้า repo private นี้ได้) · Node.js 22 ขึ้นไป (LTS)
+- Claude Code — แอป Claude แท็บ Code หรือ CLI (claude.ai บนเว็บรันคำสั่งในเครื่องไม่ได้)
 
-## แก้ตัวแม่แบบ
-ทุกอย่างอยู่ใน `template\` — แก้ที่นั่นแล้วโปรเจกต์ใหม่จะได้ของใหม่ (โปรเจกต์เก่าไม่เปลี่ยนตาม)
-ตัวแปรที่สคริปต์เติมให้: `{{PROJECT_NAME}}`, `{{DATE}}`, `{{MACHINE_NAME}}`, `{{COMPUTERNAME}}`, `{{BOARD_PORT}}`
-(เฉพาะ `CLAUDE.md`, `harness.json`, `log.md`, `TODO.md`, `docs/ARCHITECTURE.md`, `.claude/launch.json`)
-ก่อนใช้ตัวที่แก้: `cd template` แล้ว `node --test "scripts/**/*.test.mjs"`
+## ดูแลคลัง
+```bash
+cd ~/.claude-starter
+node tools/kb.mjs check   # ตรวจสกิล/กฎ + สร้าง CATALOG.md ใหม่ (ต้องไม่มี ✗)
+node --test               # test ของ tools/ และ kit/
+```
+GitHub Actions รันสองอย่างนี้ทุกครั้งที่ push (`.github/workflows/check.yml`)
 
-ที่มา: ระบบใน Automade (`automade(phone)` — hook ซิงก์, TODO board, กฎใน CLAUDE.md) ณ 2026-12-01
+## ใช้โปรเจกต์เดียวกับ 2 เครื่อง
+1. เครื่องแรก: ตอน kickoff ใส่ URL repo **ว่าง** บน GitHub (หรือผูกทีหลัง: `git remote add origin <url>` แล้วจบเทิร์น Claude สักครั้ง)
+2. เครื่องที่สอง: `git clone <url>` แล้วเพิ่มชื่อเครื่องใน `harness.json` → `machines` (`"ชื่อคอมพิวเตอร์": "เครื่อง …"` — ดูชื่อด้วย `hostname`)
+3. เปิด Claude ที่โฟลเดอร์นั้น — hook ซิงก์ git ให้ทุกครั้งที่เริ่ม/จบเทิร์น
+
+## ถอนออกจากเครื่อง
+- ลบ `~/.claude/rules/claude-starter/` และโฟลเดอร์ใน `~/.claude/skills/` ที่มีไฟล์ `.from_claude_starter`
+- ลบ `~/.claude-starter`
+- โปรเจกต์ที่สร้างจาก kit: ปิดการอัปเดตคลังด้วย `harness.json` → `"kbSync": false`
