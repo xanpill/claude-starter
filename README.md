@@ -30,7 +30,7 @@ powershell -ExecutionPolicy Bypass -File tools\new-project.ps1 -Name MyApp -Pare
 | `CLAUDE.md` | กติกาการทำงาน (ตอบไทย, test ก่อน commit, กฎเหล็ก TODO, ห้ามแก้นอกเรื่อง, ความลับอยู่ใน .env) + ช่องให้ kickoff เติมข้อมูลโปรเจกต์ |
 | `.claude/rules/shared-knowledge.md` | ความรู้ต้องอยู่ใน git · ส่งเองได้ ยกเว้นเรื่องสำคัญถามก่อน (`.git/HOLD_NOTES`) |
 | `.claude/skills/kickoff/` | ขั้นตอนเริ่มโปรเจกต์: สัมภาษณ์ → เลือก stack → ตั้ง test/dev → เติม CLAUDE.md, docs, TODO |
-| `.claude/skills/desktop-release-updater/` | แอปเดสก์ท็อป Windows: แพ็ค PyInstaller one-dir + ตัวติดตั้ง Inno (รายผู้ใช้), ปล่อยเวอร์ชันขึ้น GitHub Releases (latest.json เซ็น Ed25519), อัปเดตในแอปพร้อมหน้าต่างแถบ %, เครื่องหมาย DEV ให้ตัวที่รันจากโค้ด (จาก Xanwiz SystemCare 2026-12) |
+| `.claude/skills/desktop-release-updater/` | โครงสร้างกลางของแอปเดสก์ท็อป Windows: แพ็คแบบโฟลเดอร์ + ตัวติดตั้งรายผู้ใช้, ปล่อยเวอร์ชันด้วย manifest ที่เซ็น, อัปเดตตัวเองในแอป, แยกตัวพัฒนากับตัวที่ติดตั้ง — เน้นโครงสร้าง/เหตุผล หน้าตาออกแบบใหม่ตามแต่ละแอป |
 | `.claude/settings.json` | hook **SessionStart** (ดึงของใหม่ + เตือนให้อ่าน log/TODO) และ **Stop** (commit + push อัตโนมัติ กันไฟล์/ข้อความลับ) |
 | `.claude/launch.json` | ให้แอป Claude เปิด TODO board / dev server ได้ (kickoff เพิ่ม dev server ให้) |
 | `harness.json` | ชื่อโปรเจกต์, branch, port ของ board (ต่างกันทุกโปรเจกต์ เปิดพร้อมกันได้), `autoSync`, รายชื่อเครื่อง |
