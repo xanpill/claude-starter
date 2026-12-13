@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  KB, MARK, createProject, ensureIdentity, installRules, installSkills, kbChanges, parseFrontmatter, renderCatalog, validate,
+  DEFAULT_PARENT, KB, LEARN, MARK, createProject, ensureIdentity, hookCommand, installMachineHooks, installRules, installSkills,
+  kbChanges, learnCheck, parentRules, parseFrontmatter, renderCatalog, sync, validate,
 } from "./kb.mjs";
 
 let tmp;
@@ -327,5 +328,251 @@ describe("createProject (real kit/project)", () => {
     assert.match(gi, /^\.env$/m);
     assert.equal(gitOut(dir, "log", "-1", "--format=%s"), "Add claude-starter kit");
     assert.match(gitOut(dir, "status", "--porcelain"), /\?\? work-in-progress\.txt/);
+  });
+});
+
+describe("where new projects go", () => {
+  it("defaults to Downloads/ClaudeProjects", () => {
+    assert.match(DEFAULT_PARENT.replace(/\\/g, "/"), /\/Downloads\/ClaudeProjects$/);
+  });
+
+  it("parentRules finds another project's rules above, not the owner's own ~/.claude", () => {
+    const home = path.join(tmp, "pr-home");
+    write(path.join(home, ".claude", "rules", "x.md"), "# rules for every project\n");
+    write(path.join(home, "Work", "CLAUDE.md"), "# another project\n");
+    write(path.join(home, "Work", "Inner", ".claude", "rules", "r.md"), "# its rules\n");
+    const mine = (target) => parentRules(target, { home }).filter((p) => p.startsWith(home));
+    assert.deepEqual(mine(path.join(home, "Downloads", "ClaudeProjects", "App")), []);
+    assert.deepEqual(mine(path.join(home, "Work", "Inner", "App")).sort(),
+      [path.join(home, "Work", "CLAUDE.md"), path.join(home, "Work", "Inner", ".claude", "rules")].sort());
+  });
+
+  it("refuses a new project under another project's rules unless that is intended", async () => {
+    const parent = path.join(tmp, "pr-shared");
+    write(path.join(parent, "CLAUDE.md"), "# managed by another project\n");
+    await assert.rejects(createProject({ name: "Leaky", parent, skipTest: true }), /กฎของโปรเจกต์อื่น[\s\S]*--allow-parent-rules/);
+    assert.ok(!fs.existsSync(path.join(parent, "Leaky")), "nothing created");
+    const r = await createProject({ name: "Shared", parent, skipTest: true, allowParentRules: true });
+    assert.ok(fs.existsSync(path.join(r.target, "CLAUDE.md")));
+    assert.ok(r.notes.some((n) => n.includes(path.join(parent, "CLAUDE.md"))), r.notes.join("\n"));
+  });
+});
+
+describe("machine hooks (~/.claude/settings.json)", () => {
+  const kb = () => path.join(tmp, "mh-kb");
+  const settingsOf = (home) => JSON.parse(read(path.join(home, "settings.json")));
+  const commands = (s, event) => (s.hooks?.[event] || []).flatMap((g) => g.hooks.map((h) => h.command));
+
+  it("adds both hooks and keeps every other setting and hook", () => {
+    const home = path.join(tmp, "mh-home");
+    const other = { matcher: "Bash", hooks: [{ type: "command", command: "echo mine" }] };
+    write(path.join(home, "settings.json"), JSON.stringify({ theme: "dark", hooks: { PreToolUse: [other], Stop: [{ hooks: [{ type: "command", command: "echo stop" }] }] } }));
+    assert.deepEqual(installMachineHooks(kb(), home), { action: "added", error: null });
+    const s = settingsOf(home);
+    assert.equal(s.theme, "dark");
+    assert.deepEqual(s.hooks.PreToolUse, [other]);
+    assert.deepEqual(commands(s, "Stop"), ["echo stop", hookCommand(kb(), "stop")]);
+    assert.deepEqual(commands(s, "SessionStart"), [hookCommand(kb(), "session-start")]);
+    assert.doesNotMatch(hookCommand(kb(), "stop"), /\\/, "forward slashes work in every shell");
+    const before = read(path.join(home, "settings.json"));
+    assert.deepEqual(installMachineHooks(kb(), home), { action: null, error: null }, "second run changes nothing");
+    assert.equal(read(path.join(home, "settings.json")), before);
+  });
+
+  it("follows a moved knowledge base, then comes out cleanly", () => {
+    const home = path.join(tmp, "mh-home");
+    const moved = path.join(tmp, "mh-kb-moved");
+    assert.equal(installMachineHooks(moved, home).action, "updated");
+    const s = settingsOf(home);
+    assert.deepEqual(commands(s, "Stop"), ["echo stop", hookCommand(moved, "stop")]);
+    assert.deepEqual(commands(s, "SessionStart"), [hookCommand(moved, "session-start")]);
+    assert.equal(installMachineHooks(moved, home, { remove: true }).action, "removed");
+    const after = settingsOf(home);
+    assert.deepEqual(commands(after, "Stop"), ["echo stop"]);
+    assert.equal(after.hooks.SessionStart, undefined);
+    assert.equal(after.hooks.PreToolUse.length, 1);
+    assert.equal(after.theme, "dark");
+    assert.equal(installMachineHooks(moved, home, { remove: true }).action, null);
+  });
+
+  it("creates the file when there is none, and never rewrites one it cannot read", () => {
+    const fresh = path.join(tmp, "mh-fresh");
+    assert.equal(installMachineHooks(kb(), fresh).action, "added");
+    assert.equal(commands(settingsOf(fresh), "Stop").length, 1);
+    const bad = path.join(tmp, "mh-bad");
+    write(path.join(bad, "settings.json"), "{ not json");
+    const r = installMachineHooks(kb(), bad);
+    assert.equal(r.action, null);
+    assert.match(r.error, /JSON/);
+    assert.equal(read(path.join(bad, "settings.json")), "{ not json");
+  });
+});
+
+describe("sync: lock + machine hooks switch", () => {
+  const kbDir = () => makeKB(path.join(tmp, "sy-kb"), { "one-skill": skillText({ name: "one-skill" }) }, { "working.md": "# กฎ\n- ข้อ\n" });
+
+  it("skips while another sync holds the lock; a lock left by a killed sync expires", () => {
+    const kb = kbDir();
+    const home = path.join(tmp, "sy-home");
+    const lock = path.join(kb, ".kb-sync.lock");
+    write(lock, "123 busy\n");
+    assert.deepEqual(sync({ kb, home, pull: false }), { skipped: "busy" });
+    const old = new Date(Date.now() - 3600e3);
+    fs.utimesSync(lock, old, old);
+    const r = sync({ kb, home, pull: false });
+    assert.equal(r.skipped, undefined);
+    assert.ok(!fs.existsSync(lock), "lock released");
+    assert.equal(r.machine.action, "added");
+    assert.deepEqual(sync({ kb, home, pull: false, ifOlderHours: 1 }), { skipped: "recent" });
+  });
+
+  it("--no-hooks takes the hooks out and is remembered; --hooks puts them back", () => {
+    const kb = kbDir();
+    const home = path.join(tmp, "sy-home");
+    const hooksIn = () => JSON.stringify(JSON.parse(read(path.join(home, "settings.json"))).hooks || {}).includes("kb.mjs");
+    assert.equal(sync({ kb, home, pull: false, hooks: false }).machine.action, "removed");
+    assert.equal(hooksIn(), false);
+    assert.equal(sync({ kb, home, pull: false }).machine.action, null, "stays off");
+    assert.equal(hooksIn(), false);
+    assert.equal(sync({ kb, home, pull: false, hooks: true }).machine.action, "added");
+    assert.equal(hooksIn(), true);
+  });
+});
+
+describe("learnCheck (Stop hook: keep what was learned)", () => {
+  const kb = () => path.join(tmp, "lc-kb");
+  const T0 = Date.parse("2026-12-13T09:00:00Z");
+  const at = (min) => new Date(T0 + min * 60000).toISOString();
+  const tool = (name, min, input = {}) => JSON.stringify({ type: "assistant", timestamp: at(min), message: { role: "assistant", content: [{ type: "tool_use", id: "t", name, input }] } });
+  const say = (text, min) => JSON.stringify({ type: "assistant", timestamp: at(min), message: { role: "assistant", content: [{ type: "text", text }] } });
+  const owner = (text, min) => JSON.stringify({ type: "user", timestamp: at(min), message: { role: "user", content: text } });
+  let n = 0;
+  const session = () => {
+    const id = `s${++n}`;
+    const file = path.join(tmp, "lc", `${id}.jsonl`);
+    write(file, "");
+    return { file, add: (...lines) => fs.appendFileSync(file, lines.map((l) => `${l}\n`).join("")), input: (extra = {}) => ({ session_id: id, transcript_path: file, cwd: path.join(tmp, "some-project"), ...extra }) };
+  };
+  const check = (s, min, extra = {}, env = {}) => learnCheck({ kb: kb(), input: s.input(extra), now: T0 + min * 60000, env });
+  const edits = (count, min) => Array.from({ length: count }, () => tool("Edit", min));
+
+  it("waits for a real stretch of work, reminds once, then counts afresh", () => {
+    const s = session();
+    s.add(owner("ช่วยแก้หน้าตั้งค่า", 0), tool("Read", 0), ...edits(3, 1), say("แก้แล้ว", 2));
+    assert.equal(check(s, 2).nudge, false, "3 edits: too little");
+    s.add(...edits(LEARN.actions - 3, 10), say("เสร็จแล้วครับ", 10));
+    assert.equal(check(s, 10).nudge, false, "enough edits but only 10 minutes");
+    const r = check(s, LEARN.minutes + 1);
+    assert.equal(r.nudge, true);
+    assert.match(r.reason, /^\[คลังกลาง claude-starter/);
+    assert.match(r.reason, /kb-contribute/);
+    assert.match(r.reason, /CATALOG\.md/);
+    assert.equal(check(s, LEARN.minutes + 2).nudge, false, "counters reset after a reminder");
+  });
+
+  it("does not count the reminder's own follow-up work", () => {
+    const s = session();
+    s.add(...edits(LEARN.burst, 0));
+    assert.equal(check(s, 1).nudge, true, "a burst reminds at once");
+    s.add(...edits(LEARN.burst, 2), say("เพิ่มสกิลเข้าคลังแล้ว", 3));
+    assert.equal(check(s, 3, { stop_hook_active: true }).nudge, false);
+    s.add(tool("Edit", 4), say("ok", 4));
+    assert.equal(check(s, 60).nudge, false, "only 1 action counted since the reminder");
+  });
+
+  it("reminds after a commit of real work, not after a commit to the knowledge base", () => {
+    const s = session();
+    s.add(...edits(LEARN.afterCommit - 2, 0), tool("Bash", 1, { command: "git -C ~/.claude-starter commit -m x" }), tool("Bash", 1, { command: "ls" }), say("ok", 1));
+    assert.equal(check(s, 1).nudge, false);
+    s.add(tool("Bash", 2, { command: "git add -A && git commit -m \"Fix export\"" }), say("commit แล้ว", 2));
+    const r = check(s, 2);
+    assert.equal(r.nudge, true);
+    assert.match(r.reason, /commit/);
+  });
+
+  it("reminds when the owner says how to work from now on — but not on its own reminder text", () => {
+    const s = session();
+    s.add(owner("ต่อไปให้ทำตัวติดตั้งแบบนี้ทุกโปรเจกต์", 0), say("รับทราบครับ", 0));
+    assert.equal(check(s, 1).nudge, true);
+    s.add(owner("[คลังกลาง claude-starter · ทบทวนความรู้อัตโนมัติ] ... ต่อไปให้ ...", 2), say("ok", 2));
+    assert.equal(check(s, 2).nudge, false);
+    s.add(JSON.stringify({ type: "user", timestamp: at(3), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ต่อไปให้ (in a file)" }] } }));
+    assert.equal(check(s, 3).nudge, false, "tool output is not the owner speaking");
+    const line = (extra, content) => JSON.stringify({ type: "user", timestamp: at(4), ...extra, message: { role: "user", content } });
+    s.add(
+      line({ isMeta: true }, "# กฎ: เจ้าของบอก \"ต่อไปให้ทำแบบนี้\""),
+      line({ isCompactSummary: true, isVisibleInTranscriptOnly: true, turnOrigin: "human" }, "สรุป: ไม่จดแล้ว Claude ครั้งหน้าจะพลาด"),
+      line({ turnOrigin: "host_synthetic" }, "event: จำไว้"),
+      line({ origin: { kind: "human" }, turnOrigin: "human" }, [{ type: "text", text: "<system-reminder>ต่อไปให้ทำตามกฎ</system-reminder>\nช่วยแก้ปุ่มหน่อย" }]),
+      say("แก้แล้ว", 4),
+    );
+    assert.equal(check(s, 4).nudge, false, "loaded rules, summaries, app events and app notes are not the owner speaking");
+    s.add(line({ origin: { kind: "human" }, turnOrigin: "human" }, [{ type: "text", text: "<system-reminder>x</system-reminder>\nจำไว้ว่าเครื่องนี้ใช้ Python 3.12" }]), say("รับทราบ", 5));
+    assert.equal(check(s, 5).nudge, true);
+  });
+
+  it("never buries a question to the owner — it waits for the next turn", () => {
+    const s = session();
+    s.add(...edits(LEARN.burst, 0), say("ให้ผมลบไฟล์เก่าด้วยไหมครับ", 1));
+    assert.equal(check(s, 1).nudge, false);
+    s.add(owner("ไม่ต้อง", 2), say("โอเค ไม่ลบครับ", 2));
+    assert.equal(check(s, 2).nudge, true, "the work still counts");
+  });
+
+  it("stays quiet in runs nobody talks to, when switched off, and inside the knowledge base", () => {
+    const s = session();
+    s.add(...edits(LEARN.burst, 0));
+    assert.equal(check(s, 1, {}, { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }).nudge, false);
+    assert.equal(check(s, 1, {}, { CLAUDE_STARTER_LEARN: "0" }).nudge, false);
+    assert.equal(check(s, 1, { cwd: path.join(kb(), "skills") }).nudge, false);
+    assert.equal(check(s, 1, {}, { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" }).nudge, true);
+  });
+
+  it("leaves a half-written last line for the next time", () => {
+    const s = session();
+    s.add(...edits(LEARN.burst - 1, 0));
+    fs.appendFileSync(s.file, tool("Edit", 0).slice(0, 20));
+    assert.equal(check(s, 1).nudge, false);
+    fs.appendFileSync(s.file, `${tool("Edit", 0).slice(20)}\n`);
+    assert.equal(check(s, 1).nudge, true);
+  });
+});
+
+describe("kb.mjs hook (as Claude Code runs it)", () => {
+  // A copy of the tool in its own knowledge base, so its state never lands in the real clone.
+  const cliKB = () => {
+    const kb = makeKB(path.join(tmp, "cli-kb"), { "one-skill": skillText({ name: "one-skill" }) }, { "working.md": "# กฎ\n- ข้อ\n" });
+    fs.mkdirSync(path.join(kb, "tools"), { recursive: true });
+    fs.copyFileSync(path.join(KB, "tools", "kb.mjs"), path.join(kb, "tools", "kb.mjs"));
+    return kb;
+  };
+  const env = { ...process.env, CLAUDE_HOME: path.join(tmp, "cli-home"), CLAUDE_CODE_ENTRYPOINT: "", CLAUDE_STARTER_LEARN: "" };
+  const runHook = (kb, event, input) => execFileSync(process.execPath, [path.join(kb, "tools", "kb.mjs"), "hook", event],
+    { input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8", env, timeout: 30000 });
+
+  it("stop: prints a block decision once enough work was done, nothing otherwise", () => {
+    const kb = cliKB();
+    const file = path.join(tmp, "cli-transcript.jsonl");
+    write(file, `${Array.from({ length: LEARN.burst }, () => JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_use", name: "Write", input: {} }] } })).join("\n")}\n`);
+    const input = { session_id: "cli1", transcript_path: file, cwd: tmp, hook_event_name: "Stop" };
+    assert.equal(runHook(kb, "stop", { ...input, stop_hook_active: true }), "");
+    const out = JSON.parse(runHook(kb, "stop", { ...input, session_id: "cli2" }));
+    assert.equal(out.decision, "block");
+    assert.match(out.reason, /kb-contribute/);
+    assert.ok(fs.existsSync(path.join(kb, ".kb-learn", "cli2.json")));
+    assert.equal(runHook(kb, "stop", "not json"), "", "bad input never breaks the session");
+  });
+
+  it("session-start: syncs at most once an hour and skips after a compact", () => {
+    const kb = cliKB();
+    assert.equal(runHook(kb, "session-start", { source: "compact" }), "");
+    assert.ok(!fs.existsSync(path.join(kb, ".kb-state.json")), "compact: no sync");
+    runHook(kb, "session-start", { source: "startup" });
+    assert.ok(fs.existsSync(path.join(kb, ".kb-state.json")), "synced");
+    const settings = JSON.parse(read(path.join(tmp, "cli-home", "settings.json")));
+    assert.equal(settings.hooks.Stop[0].hooks[0].command, hookCommand(kb, "stop"));
+    const stamp = read(path.join(kb, ".kb-state.json"));
+    assert.equal(runHook(kb, "session-start", { source: "startup" }), "", "within the hour: nothing to do");
+    assert.equal(read(path.join(kb, ".kb-state.json")), stamp);
   });
 });

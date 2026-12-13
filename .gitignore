@@ -1,3 +1,5 @@
-# per-machine sync state written by tools/kb.mjs sync
+# per-machine state written by tools/kb.mjs (sync, machine hooks)
 .kb-state.json
+.kb-sync.lock
+.kb-learn/
 node_modules/

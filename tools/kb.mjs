@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // claude-starter — tool for the central knowledge base. No dependencies, Node.js 22+.
 //
-//   node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <hours>] [--copy | --link]
+//   node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <hours>] [--copy | --link] [--hooks | --no-hooks]
 //       Fast-forward this clone from GitHub (never over local edits), then link
 //         ~/.claude/skills/<name>        → skills/<name>/  (Claude picks skills up live)
 //         ~/.claude/rules/claude-starter → rules/          (loaded by every new session)
@@ -9,12 +9,19 @@
 //       old marked copies are ever replaced or removed — a skill the owner made by hand
 //       under the same name is left alone and reported. --copy: copies instead (for a
 //       drive without links; remembered) · --link: back to links.
+//       Also keeps the two machine hooks in ~/.claude/settings.json (see `hook`):
+//       --no-hooks takes them out (remembered) · --hooks puts them back.
+//   node tools/kb.mjs hook session-start | stop      (run by the machine hooks; JSON on stdin)
+//       session-start: pull new knowledge, at most once an hour, in every project.
+//       stop: after a stretch of real work, ask Claude once to add what it learned to the KB.
 //   node tools/kb.mjs check [--ci]
 //       Validate every skill and rule, then rebuild CATALOG.md
 //       (--ci: fail instead of rewriting when the catalog is stale).
-//   node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
-//       Create a project from kit/project/ (default parent: ~/Downloads/ClaudeWork). The
+//   node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test] [--allow-parent-rules]
+//       Create a project from kit/project/ (default parent: ~/Downloads/ClaudeProjects). The
 //       project gets its own files only; hooks + TODO board run from kit/ via the launcher.
+//       Refuses a place under another project's CLAUDE.md / .claude/rules: Claude Code would
+//       load those rules into the new project too.
 //   node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]
 //       Add kit/project/ to an existing project: copies only missing files, never
 //       overwrites, and commits only the kit's own files (never the owner's uncommitted work).
@@ -23,8 +30,8 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync,
-  renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
+  appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
+  readSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
@@ -39,6 +46,11 @@ export const MARK = ".from_claude_starter";
 const OLD_MARK = ".from_knowledge_library"; // the earlier local library (adopted on sync)
 const RULES_SUBDIR = "claude-starter"; // ~/.claude/rules/<this>/
 const STATE_FILE = ".kb-state.json"; // last sync on this machine (gitignored)
+const LOCK_FILE = ".kb-sync.lock"; // one sync at a time per clone (gitignored)
+const LEARN_DIR = ".kb-learn"; // per-session counters of the learning reminder (gitignored)
+const SETTINGS_FILE = "settings.json"; // <~/.claude>/settings.json — Claude Code user settings
+/** Where `new` puts projects unless --parent says otherwise (rules/owner.md). */
+export const DEFAULT_PARENT = join(homedir(), "Downloads", "ClaudeProjects");
 
 const claudeHome = () => process.env.CLAUDE_HOME || join(homedir(), ".claude");
 
@@ -600,26 +612,59 @@ function writeState(kb, st) {
 }
 
 /**
- * Pull + link. Returns null when skipped by ifOlderHours.
- * mode "copy" / "link" switches how this machine installs (remembered in the state file).
+ * One sync at a time per clone — sessions start in parallel, and the machine hook and a
+ * project's own hook may both sync at once. Returns null while another sync holds the lock.
  */
-export function sync({ kb = KB, home = claudeHome(), pull = true, ifOlderHours = null, mode = null } = {}) {
+function takeLock(kb, staleMs = 300000) {
+  const file = join(kb, LOCK_FILE);
+  for (let i = 0; i < 2; i++) {
+    try {
+      writeFileSync(file, `${process.pid} ${new Date().toISOString()}\n`, { flag: "wx" });
+      return { release: () => { try { rmSync(file, { force: true }); } catch { /* stale for the next sync */ } } };
+    } catch (e) {
+      if (e.code !== "EEXIST") return { release() {} }; // e.g. a read-only clone: sync without a lock
+      let age;
+      try { age = Date.now() - statSync(file).mtimeMs; } catch { continue; } // released meanwhile → retry
+      if (age < staleMs) return null;
+      try { rmSync(file, { force: true }); } catch { return null; } // left behind by a killed sync
+    }
+  }
+  return null;
+}
+
+/**
+ * Pull + link + machine hooks. Returns { skipped: "recent" } when ifOlderHours says it is too
+ * soon and { skipped: "busy" } while another session is syncing this clone.
+ * mode "copy" / "link" switches how this machine installs; hooks true / false turns the
+ * machine hooks on / off. Both are remembered in the state file.
+ */
+export function sync({ kb = KB, home = claudeHome(), pull = true, ifOlderHours = null, mode = null, hooks = null } = {}) {
   const state = readState(kb);
-  if (ifOlderHours != null && state.lastSync && Date.now() - Date.parse(state.lastSync) < ifOlderHours * 3600e3) return null;
-  const copy = (mode || state.mode || "link") === "copy";
-  const identity = ensureIdentity(kb);
-  const fetched = pull ? pullKB(kb) : { pulled: [], notes: [] };
-  const head = headOf(kb);
-  const { errors } = validate(kb);
-  const broken = new Set(errors.map((e) => (/^skills\/([^/\s:]+)/.exec(e) || [])[1]).filter(Boolean));
-  emptyTrash(home);
-  const skills = installSkills(kb, home, { skip: broken, copy });
-  const rules = installRules(kb, home, { copy });
-  const from = state.lastHead && head && state.lastHead !== head ? state.lastHead : null;
-  const since = from ? logBetween(kb, from, head) : [];
-  const changes = kbChanges(kb, from, head);
-  writeState(kb, { lastSync: new Date().toISOString(), lastHead: head || state.lastHead || null, mode: copy ? "copy" : "link" });
-  return { head, first: !state.lastSync, copy, identity, fetched, since, changes, skills, rules, broken: [...broken] };
+  if (ifOlderHours != null && state.lastSync && Date.now() - Date.parse(state.lastSync) < ifOlderHours * 3600e3) return { skipped: "recent" };
+  const lock = takeLock(kb);
+  if (!lock) return { skipped: "busy" };
+  try {
+    const copy = (mode || state.mode || "link") === "copy";
+    const wantHooks = hooks ?? (state.hooks !== false);
+    const identity = ensureIdentity(kb);
+    const fetched = pull ? pullKB(kb) : { pulled: [], notes: [] };
+    const head = headOf(kb);
+    const { errors } = validate(kb);
+    const broken = new Set(errors.map((e) => (/^skills\/([^/\s:]+)/.exec(e) || [])[1]).filter(Boolean));
+    emptyTrash(home);
+    const skills = installSkills(kb, home, { skip: broken, copy });
+    const rules = installRules(kb, home, { copy });
+    const machine = installMachineHooks(kb, home, { remove: !wantHooks });
+    const from = state.lastHead && head && state.lastHead !== head ? state.lastHead : null;
+    const since = from ? logBetween(kb, from, head) : [];
+    const changes = kbChanges(kb, from, head);
+    writeState(kb, {
+      lastSync: new Date().toISOString(), lastHead: head || state.lastHead || null, mode: copy ? "copy" : "link", hooks: wantHooks,
+    });
+    return { head, first: !state.lastSync, copy, hooks: wantHooks, identity, fetched, since, changes, skills, rules, machine, broken: [...broken] };
+  } finally {
+    lock.release();
+  }
 }
 
 const names = (xs, max = 6) => (xs.length ? ` (${xs.slice(0, max).join(", ")}${xs.length > max ? ` +${xs.length - max}` : ""})` : "");
@@ -637,6 +682,13 @@ export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = 
   const copies = [...s.copies, ...(ru.copy ? ["(กฎ)"] : [])];
   if (copies.length && !r.copy) notes.push(`! ยังเป็นสำเนา ทำทางลัดไม่ได้ (โฟลเดอร์ถูกใช้อยู่?): ${copies.join(", ")} — sync ครั้งหน้าจะลองใหม่`);
   if (r.identity) notes.push(`- ตั้งชื่อผู้ commit ของคลังในเครื่องนี้เป็น "claude-starter" (เครื่องนี้ยังไม่มีชื่อใน git)`);
+  const m = r.machine || {};
+  if (m.error) notes.push(`! ระบบอัตโนมัติของเครื่อง: ${m.error}`);
+  const auto = {
+    added: "เปิดระบบอัตโนมัติของเครื่อง (ดึงความรู้ใหม่เอง + เตือนให้เก็บความรู้เข้าคลัง) — มีผลกับ session ใหม่",
+    updated: "อัปเดตระบบอัตโนมัติของเครื่อง — มีผลกับ session ใหม่",
+    removed: "ปิดระบบอัตโนมัติของเครื่องแล้ว (เปิดใหม่: sync --hooks)",
+  }[m.action];
 
   const linked = [];
   if (s.added.length) linked.push(`เพิ่มสกิล ${s.added.length}${names(s.added)}`);
@@ -649,11 +701,12 @@ export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = 
   const rulesTouched = [...ch.rules.added, ...ch.rules.updated, ...ch.rules.removed];
 
   if (quiet) {
-    if (!r.since.length && !linked.length && !rulesChanged && !notes.length) return "";
+    if (!r.since.length && !linked.length && !rulesChanged && !notes.length && !auto) return "";
     const parts = [];
     if (r.since.length) parts.push(`ของใหม่ ${r.since.length} commit: ${r.since.slice(0, 3).map((l) => l.replace(/^\S+ /, "")).join(" · ")}`);
     parts.push(...linked, ...edited);
     if (rulesChanged) parts.push(`กฎ${names(rulesTouched)} มีผลกับ session ใหม่`);
+    if (auto) parts.push(auto);
     return [`📚 คลังกลาง${parts.length ? `อัปเดต — ${parts.join(" · ")}` : " claude-starter:"}`, ...notes].join("\n");
   }
   const how = r.copy ? "สำเนา (โหมด --copy)" : "ทางลัดชี้มาที่คลังนี้";
@@ -667,6 +720,8 @@ export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = 
   const rulesAction = { added: "ติดตั้งแล้ว", converted: "เปลี่ยนสำเนาเป็นทางลัดแล้ว", relinked: "ชี้ทางลัดใหม่แล้ว" }[ru.action] || "ครบแล้ว";
   L.push(`- กฎ ${loadRules(kb).length} ไฟล์ → ${join(home, "rules", RULES_SUBDIR)} (${how}): ${rulesAction}` +
     (rulesChanged ? " ← มีผลกับ session ใหม่ (session นี้: อ่าน rules/*.md ในคลังเอง)" : ""));
+  L.push(`- ระบบอัตโนมัติของเครื่อง → ${join(home, SETTINGS_FILE)}: ` +
+    (auto || (r.hooks ? "เปิดอยู่ (ดึงความรู้ใหม่ตอนเริ่มคุย · เตือนให้เก็บความรู้เข้าคลังหลังทำงานพักใหญ่)" : "ปิดอยู่ (เปิด: sync --hooks)")));
   for (const n of notes) L.push(n.startsWith("- ") ? n : `- ${n}`);
   L.push(`- สารบัญ: ${join(kb, "CATALOG.md")}`);
   return L.join("\n");
@@ -674,10 +729,277 @@ export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = 
 
 function cmdSync(flags) {
   const mode = flags.copy ? "copy" : flags.link ? "link" : null;
-  const r = sync({ pull: !flags["no-pull"], ifOlderHours: flags["if-older"] != null ? Number(flags["if-older"]) : null, mode });
-  if (!r) return;
+  const hooks = flags["no-hooks"] ? false : flags.hooks ? true : null;
+  const r = sync({ pull: !flags["no-pull"], ifOlderHours: flags["if-older"] != null ? Number(flags["if-older"]) : null, mode, hooks });
+  if (r.skipped) {
+    if (r.skipped === "busy" && !flags.quiet) console.log("📚 อีก session กำลังอัปเดตคลังนี้อยู่ — ข้ามรอบนี้");
+    return;
+  }
   const text = formatSync(r, { quiet: !!flags.quiet });
   if (text) console.log(text);
+}
+
+// ───────────────────────── machine hooks: the KB works by itself in every project ─────────────────────────
+// Two hooks in ~/.claude/settings.json — user settings, so they run in EVERY project on the
+// machine (new ones, old ones with systems of their own, plain folders) and no project file
+// is ever touched:
+//   SessionStart → `kb.mjs hook session-start`: pull new knowledge, at most once an hour, so
+//                  what another machine or project added arrives without anyone asking.
+//   Stop         → `kb.mjs hook stop`: after a stretch of real work, ask Claude once to check
+//                  whether it learned something the KB lacks and add it (skill kb-contribute).
+//                  The owner never has to say "เก็บเข้าคลัง" — not even when he moves on to
+//                  another project right after.
+// Our entries are recognised by their command; every other hook in the file is left alone.
+
+const OUR_HOOK = /kb\.mjs"?\s+hook\s+(?:session-start|stop)\b/;
+const isOurHook = (h) => OUR_HOOK.test(String((h && h.command) || ""));
+/**
+ * When the learning reminder is due, counting edits and commands since the last one:
+ * `actions` spread over at least `minutes` · `burst` at once · `afterCommit` when Claude has
+ * just committed a piece of work · or the owner said how things should be done from now on.
+ */
+export const LEARN = { actions: 10, minutes: 15, burst: 30, afterCommit: 5 };
+const PULL_EVERY_HOURS = 1;
+const WORK_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"]);
+// Runs with nobody to talk to (claude -p, SDK programs, CI): a reminder would add a turn and
+// change the result a script reads, so they never get one. Set by Claude Code itself.
+const AUTOMATED = new Set(["sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "remote_trigger"]);
+// A turn that ends on a question to the owner gets no reminder: it would bury the question.
+const ASKING = /(?:[?？]|(?:ไหม|มั้ย|หรือเปล่า|หรือยัง|หรือไม่)\s*(?:ครับ|คะ|ค่ะ|นะ)?)\s*$/;
+// The owner telling Claude how to work from now on — the knowledge rules/learning.md asks to keep.
+const PREFERENCE = /ต่อไปให้|จากนี้ไป|ครั้งหน้า|คราวหน้า|จำไว้|\bfrom now on\b|\bnext time\b|\bremember (?:to|that)\b/i;
+const COMMIT = /\bgit\b[^|;&\n]*\bcommit\b/;
+const REMINDER_MARK = "[คลังกลาง claude-starter";
+
+/** The command of one machine hook (forward slashes: works in bash, cmd and PowerShell). */
+export function hookCommand(kb, event) {
+  return `node "${resolve(kb, "tools", "kb.mjs").replace(/\\/g, "/")}" hook ${event}`;
+}
+
+function wantedHooks(kb) {
+  return {
+    SessionStart: { matcher: "startup|resume|clear", hooks: [{ type: "command", command: hookCommand(kb, "session-start"), timeout: 90 }] },
+    Stop: { hooks: [{ type: "command", command: hookCommand(kb, "stop"), timeout: 20 }] },
+  };
+}
+
+/**
+ * Keep our two hooks in <home>/settings.json (remove: take them out). Every other setting and
+ * hook stays as it is, and nothing is written when the file already matches. A file that is
+ * not valid JSON is never rewritten. → { action: "added" | "updated" | "removed" | null, error }
+ */
+export function installMachineHooks(kb, home, { remove = false } = {}) {
+  const file = join(home, SETTINGS_FILE);
+  let settings = {};
+  if (existsSync(file)) {
+    try {
+      const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+      settings = text.trim() ? JSON.parse(text) : {};
+    } catch {
+      return { action: null, error: `อ่าน ${file} ไม่ออก (JSON ผิดรูปแบบ) — ไม่แตะไฟล์นี้` };
+    }
+  }
+  const isMap = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const want = wantedHooks(kb);
+  const hooks = isMap(settings) ? settings.hooks || {} : null;
+  if (!isMap(hooks) || Object.keys(want).some((e) => hooks[e] !== undefined && !Array.isArray(hooks[e]))) {
+    return { action: null, error: `${file} มีรูปแบบที่ไม่รู้จัก — ไม่แตะไฟล์นี้` };
+  }
+  const ours = (event) => (Array.isArray(hooks[event]) ? hooks[event] : []).filter((g) => Array.isArray(g?.hooks) && g.hooks.some(isOurHook));
+  const had = Object.keys(hooks).some((e) => ours(e).length > 0);
+  const upToDate = Object.keys(hooks).every((e) => e in want || !ours(e).length) &&
+    Object.keys(want).every((e) => ours(e).length === 1 && JSON.stringify(ours(e)[0]) === JSON.stringify(want[e]));
+  if (remove ? !had : upToDate) return { action: null, error: null };
+  for (const event of Object.keys(hooks)) {
+    if (!Array.isArray(hooks[event])) continue;
+    const kept = [];
+    for (const g of hooks[event]) {
+      const list = Array.isArray(g?.hooks) ? g.hooks : [];
+      if (!list.some(isOurHook)) { kept.push(g); continue; }
+      const rest = list.filter((h) => !isOurHook(h));
+      if (rest.length) kept.push({ ...g, hooks: rest });
+    }
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  if (!remove) for (const [event, group] of Object.entries(want)) hooks[event] = [...(hooks[event] || []), group];
+  if (Object.keys(hooks).length) settings.hooks = hooks;
+  else delete settings.hooks;
+  try {
+    mkdirSync(home, { recursive: true });
+    // Write aside, then swap in: Claude Code may read this file at any moment.
+    const tmpFile = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmpFile, `${JSON.stringify(settings, null, 2)}\n`);
+    try { renameSync(tmpFile, file); } catch { writeFileSync(file, readFileSync(tmpFile)); rmSync(tmpFile, { force: true }); }
+  } catch (e) {
+    return { action: null, error: `เขียน ${file} ไม่ได้: ${firstLine(e)}` };
+  }
+  return { action: remove ? "removed" : had ? "updated" : "added", error: null };
+}
+
+const insideKB = (kb, dir) => {
+  const k = norm(kb);
+  const d = norm(dir);
+  return d === k || d.startsWith(`${k}\\`) || d.startsWith(`${k}/`);
+};
+
+/** New complete lines of a growing file from byte `offset` (a half-written last line waits). */
+function readNewLines(file, offset) {
+  const size = statSync(file).size;
+  let from = size < offset ? 0 : offset; // the transcript was replaced → start over
+  const max = from === 0 ? 8 * 1024 * 1024 : 32 * 1024 * 1024; // a long session: its recent part is enough
+  let partial = false;
+  if (size - from > max) { from = size - max; partial = true; }
+  if (size <= from) return { lines: [], end: from };
+  const buf = Buffer.alloc(size - from);
+  const fd = openSync(file, "r");
+  try { readSync(fd, buf, 0, buf.length, from); } finally { closeSync(fd); }
+  const last = buf.lastIndexOf(0x0a);
+  if (last < 0) return { lines: [], end: from };
+  const lines = buf.subarray(0, last).toString("utf8").split("\n");
+  return { lines: partial ? lines.slice(1) : lines, end: from + last + 1 };
+}
+
+function learnPrompt(kb, since, why) {
+  const t = new Date(since);
+  const hhmm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+  return [
+    `${REMINDER_MARK} · ทบทวนความรู้อัตโนมัติ] ${why} — ก่อนจบเทิร์นนี้ ดูงานใน session นี้ตั้งแต่ ${hhmm} ตามกฎ learning.md:`,
+    `มีความรู้ที่ครบ 4 ข้อไหม — พิสูจน์แล้ว · โปรเจกต์อื่นจะเจออีก · ไม่จดแล้ว Claude ครั้งหน้าจะพลาดแบบเดิม · คลังยังไม่มี (ดู ${join(kb, "CATALOG.md").replace(/\\/g, "/")})`,
+    "เช่น วิธีแก้บั๊กที่ยาก กับดักของเครื่องมือหรือ Windows โครงที่ใช้ซ้ำได้ วิธีทำงานที่เจ้าของขอให้ใช้กับทุกโปรเจกต์",
+    "- มี → ใช้สกิล kb-contribute เดี๋ยวนี้ (สกิลใหม่ / ข้อกับดัก: ทำได้เลย แล้วบอกเจ้าของบรรทัดเดียว · แก้ของเดิม / กฎ: ถามเจ้าของก่อน)" +
+      " · คลังเป็น public: ห้ามมีความลับ ชื่อโปรเจกต์/ลูกค้า หรือ path ของเครื่องจริง",
+    "- ไม่มี → จบเทิร์นทันที ไม่ต้องพิมพ์อะไรเพิ่ม",
+  ].join("\n");
+}
+
+/**
+ * The words the owner typed in a transcript line — not tool results, loaded rules (isMeta),
+ * a compaction summary, events the app writes for itself, or this hook's own reminder.
+ */
+function ownerText(j) {
+  if (!j || j.type !== "user" || !j.message || j.isMeta || j.isCompactSummary || j.isVisibleInTranscriptOnly) return "";
+  if ((j.turnOrigin && j.turnOrigin !== "human") || (j.origin && j.origin.kind && j.origin.kind !== "human")) return "";
+  const c = j.message.content;
+  const text = typeof c === "string" ? c
+    : Array.isArray(c) ? c.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+  if (text.includes(REMINDER_MARK)) return "";
+  // Claude Code adds its own notes (<system-reminder>…</system-reminder>) to the owner's message.
+  return text.replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/g, " ");
+}
+
+/**
+ * Stop hook: time to ask Claude to add what it learned to the KB? Reads the session
+ * transcript from where it stopped last time (state per session in LEARN_DIR) and counts
+ * edits and commands since the last reminder — see LEARN for when one is due. Never fires
+ * in a run nobody talks to (AUTOMATED), inside the KB itself (contributing there is the
+ * work), while Claude is already continuing because of a Stop hook (that work does not count
+ * either), or when the turn ended on a question to the owner — then it waits for the next
+ * turn. → { nudge, reason }
+ */
+export function learnCheck({ kb = KB, input = {}, now = Date.now(), env = process.env } = {}) {
+  const res = { nudge: false, reason: "" };
+  if (!input || env.CLAUDE_STARTER_LEARN === "0" || AUTOMATED.has(String(env.CLAUDE_CODE_ENTRYPOINT || ""))) return res;
+  const sid = String(input.session_id || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  const transcript = input.transcript_path ? String(input.transcript_path) : "";
+  if (!sid || !transcript || !existsSync(transcript)) return res;
+  if (input.cwd && insideKB(kb, String(input.cwd))) return res;
+  const dir = join(kb, LEARN_DIR);
+  const file = join(dir, `${sid}.json`);
+  let st = null;
+  try { st = JSON.parse(readFileSync(file, "utf8")); } catch { /* first stop of this session */ }
+  if (!st || typeof st !== "object") st = {};
+  st = { offset: 0, actions: 0, since: null, committed: false, preference: false, reminders: 0, ...st };
+  const counting = !input.stop_hook_active;
+  const { lines, end } = readNewLines(transcript, Number(st.offset) || 0);
+  let lastText = null;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (!st.since && j && j.timestamp) st.since = Date.parse(j.timestamp) || null;
+    if (!counting) continue;
+    if (PREFERENCE.test(ownerText(j))) st.preference = true;
+    const content = j && j.type === "assistant" && j.message && Array.isArray(j.message.content) ? j.message.content : null;
+    if (!content) continue;
+    for (const b of content) {
+      if (b && b.type === "tool_use" && WORK_TOOLS.has(b.name)) {
+        st.actions++;
+        const cmd = String((b.input && b.input.command) || "");
+        if (COMMIT.test(cmd) && !/claude-starter|kb\.mjs/.test(cmd)) st.committed = true;
+      } else if (b && b.type === "text" && typeof b.text === "string" && b.text.trim()) lastText = b.text.trim();
+    }
+  }
+  st.offset = end;
+  if (!st.since) st.since = now;
+  const minutes = (now - st.since) / 60000;
+  const why = st.preference ? "เจ้าของเพิ่งบอกวิธีทำงานที่อยากให้ใช้ต่อ"
+    : st.committed && st.actions >= LEARN.afterCommit ? "เพิ่ง commit งานไปชิ้นหนึ่ง"
+    : st.actions >= LEARN.burst || (st.actions >= LEARN.actions && minutes >= LEARN.minutes) ? `ทำงานไปแล้ว ${st.actions} ขั้น`
+    : null;
+  if (counting && why && !(lastText && ASKING.test(lastText))) {
+    res.nudge = true;
+    res.reason = learnPrompt(kb, st.since, why);
+    Object.assign(st, { actions: 0, since: now, committed: false, preference: false, reminders: st.reminders + 1 });
+  }
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, JSON.stringify(st));
+  } catch { /* read-only clone: the reminder simply comes again later */ }
+  return res;
+}
+
+function cleanLearnState(kb, maxDays = 14) {
+  const dir = join(kb, LEARN_DIR);
+  let files = [];
+  try { files = readdirSync(dir); } catch { return; }
+  for (const f of files) {
+    try { if (Date.now() - statSync(join(dir, f)).mtimeMs > maxDays * 864e5) rmSync(join(dir, f), { force: true }); } catch { /* in use */ }
+  }
+}
+
+/** SessionStart hook: new knowledge from GitHub at most once an hour; prints only what is new. */
+export function hookSessionStart({ kb = KB, home = claudeHome(), input = {}, pull = true } = {}) {
+  if (input && input.source === "compact") return "";
+  cleanLearnState(kb);
+  const r = sync({ kb, home, pull, ifOlderHours: PULL_EVERY_HOURS });
+  return r.skipped ? "" : formatSync(r, { kb, home, quiet: true });
+}
+
+function readStdinJSON(ms = 3000) {
+  if (process.stdin.isTTY) return Promise.resolve({});
+  return new Promise((done) => {
+    let data = "";
+    let finished = false;
+    let timer = null;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      process.stdin.removeAllListeners();
+      process.stdin.destroy();
+      try { done(JSON.parse(data.replace(/^\uFEFF/, "") || "{}")); } catch { done({}); }
+    };
+    timer = setTimeout(finish, ms);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (c) => { data += c; });
+    process.stdin.on("end", finish);
+    process.stdin.on("error", finish);
+  });
+}
+
+/** `kb.mjs hook <event>` — never fails the owner's session: on any error it stays silent. */
+async function cmdHook(event) {
+  try {
+    const input = await readStdinJSON();
+    if (event === "session-start") {
+      const text = hookSessionStart({ input });
+      if (text) console.log(text);
+    } else if (event === "stop") {
+      const r = learnCheck({ input });
+      if (r.nudge) process.stdout.write(JSON.stringify({ decision: "block", reason: r.reason }));
+    }
+  } catch { /* a pull or a reminder is never worth breaking a session */ }
 }
 
 // ───────────────────────── new / adopt ─────────────────────────
@@ -719,6 +1041,24 @@ function gitIdentity(dir) {
 }
 
 /**
+ * Rule files Claude Code would also load into a project at `target`, from the folders above
+ * it: another project's CLAUDE.md / CLAUDE.local.md / .claude/CLAUDE.md / .claude/rules.
+ * The owner's own ~/.claude (the rules meant for every project) is not one of them.
+ */
+export function parentRules(target, { home = homedir() } = {}) {
+  const found = [];
+  let dir = dirname(resolve(target));
+  for (;;) {
+    const userDir = samePath(dir, home) || samePath(dir, homedir()) || samePath(join(dir, ".claude"), claudeHome());
+    const files = ["CLAUDE.md", "CLAUDE.local.md", ...(userDir ? [] : [join(".claude", "CLAUDE.md"), join(".claude", "rules")])];
+    for (const rel of files) if (existsSync(join(dir, rel))) found.push(join(dir, rel));
+    const up = dirname(dir);
+    if (up === dir) return found;
+    dir = up;
+  }
+}
+
+/**
  * Copy kit/project/ into a new (or, with existing: true, an existing) project folder:
  * dot-claude/ → .claude/, *.tmpl → filled in and renamed. That is only the project's own
  * files plus the launcher .claude/claude-starter.mjs — the hooks and TODO board stay in
@@ -726,23 +1066,35 @@ function gitIdentity(dir) {
  * the missing lines; an existing CLAUDE.md gets an import of CLAUDE.starter.md for the
  * kickoff to merge). Then git init + commit (+ push when a remote is given) and the
  * project check (node .claude/claude-starter.mjs check).
+ * A new project is never put under another project's rules (parentRules) unless
+ * allowParentRules says that is intended; an adopted one only gets a note.
  */
 export async function createProject(o) {
   const kb = o.kb || KB;
   let name = o.name;
   let target;
+  const notes = [];
   if (o.existing) {
     if (!o.path || !existsSync(o.path) || !statSync(o.path).isDirectory()) throw new Error(`ไม่พบโฟลเดอร์: ${o.path || "(ไม่ได้ระบุ)"}`);
     target = resolve(o.path);
     name = name || basename(target);
   } else {
     if (!name) throw new Error("ต้องระบุชื่อโปรเจกต์ เช่น node tools/kb.mjs new MyApp");
-    target = resolve(o.parent || join(homedir(), "Downloads", "ClaudeWork"), name);
+    target = resolve(o.parent || DEFAULT_PARENT, name);
     if (existsSync(target) && readdirSync(target).length) {
       throw new Error(`${target} มีอยู่แล้วและไม่ว่าง — ถ้าเป็นโปรเจกต์เดิมใช้: node tools/kb.mjs adopt "${target}"`);
     }
   }
   if (/["\\/:*?<>|]/.test(name)) throw new Error('ชื่อโปรเจกต์ห้ามมี " \\ / : * ? < > |');
+  const inherited = parentRules(target, o.home ? { home: o.home } : {});
+  if (inherited.length) {
+    const list = inherited.map((p) => `    ${p}`).join("\n");
+    if (!o.existing && !o.allowParentRules) {
+      throw new Error(`${dirname(target)} อยู่ใต้โฟลเดอร์ที่มีกฎของโปรเจกต์อื่น — Claude จะโหลดกฎพวกนี้เข้าโปรเจกต์ใหม่ด้วย:\n${list}\n` +
+        `เลือกที่อื่นด้วย --parent <โฟลเดอร์> (ค่าเริ่มต้น ${DEFAULT_PARENT}) · ถ้าตั้งใจให้ใช้กฎร่วมกันจริง: --allow-parent-rules`);
+    }
+    notes.push(`! โฟลเดอร์ชั้นบนมีกฎของโปรเจกต์อื่น — Claude จะโหลดเข้าโปรเจกต์นี้ด้วย:\n${list}`);
+  }
 
   const port = await pickPort(name);
   const vars = {
@@ -789,7 +1141,6 @@ export async function createProject(o) {
   }
 
   // ── git ──
-  const notes = [];
   const hadGit = existsSync(join(target, ".git"));
   const run = (args) => {
     const r = spawnSync("git", ["-C", target, ...gitIdentity(target), ...args], {
@@ -840,6 +1191,7 @@ async function cmdNew(flags, existing, positional) {
     remote: flags.remote,
     machine: flags.machine,
     skipTest: !!flags["skip-test"],
+    allowParentRules: !!flags["allow-parent-rules"],
   });
   const L = [`✅ ${existing ? "ใส่ kit ของคลังกลางให้" : "สร้าง"}โปรเจกต์ "${r.name}" แล้ว → ${r.target}`];
   L.push(`- ไฟล์จาก kit: ${r.written.length} ไฟล์` + (r.kept.length ? ` · ไม่ทับของเดิม: ${r.kept.join(", ")}` : ""));
@@ -859,11 +1211,14 @@ async function cmdNew(flags, existing, positional) {
 
 const USAGE = `claude-starter — คลังความรู้ส่วนกลาง (${REPO_URL})
 
-  node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <ชม.>] [--copy | --link]
-                                                                      ดึงของใหม่ + ทำทางลัดสกิล/กฎใน ~/.claude มาที่คลังนี้
+  node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <ชม.>] [--copy | --link] [--hooks | --no-hooks]
+                                ดึงของใหม่ + ทำทางลัดสกิล/กฎใน ~/.claude มาที่คลังนี้ + เปิดระบบอัตโนมัติของเครื่อง
+                                (--no-hooks: ปิดระบบอัตโนมัติ · --hooks: เปิดกลับ)
   node tools/kb.mjs check [--ci]                                      ตรวจทุกสกิล/กฎ + สร้าง CATALOG.md
-  node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
-  node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]`;
+  node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test] [--allow-parent-rules]
+                                สร้างโปรเจกต์ใหม่ (ค่าเริ่มต้น: Downloads\\ClaudeProjects\\<Name>)
+  node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]
+  node tools/kb.mjs hook session-start | stop                         ระบบอัตโนมัติของเครื่องเรียกเอง`;
 
 const VALUE_FLAGS = new Set(["parent", "remote", "machine", "if-older", "name"]);
 
@@ -888,6 +1243,7 @@ async function main() {
   if (cmd === "check") return cmdCheck(flags);
   if (cmd === "new") return cmdNew(flags, false, pos[0]);
   if (cmd === "adopt") return cmdNew(flags, true, pos[0]);
+  if (cmd === "hook" && (pos[0] === "session-start" || pos[0] === "stop")) return cmdHook(pos[0]);
   console.log(USAGE);
   if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 1;
 }
