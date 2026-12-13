@@ -48,7 +48,9 @@ else {
 }
 
 if (existsSync(join(REPO, "scripts", "claude", "session-start.mjs"))) {
-  note.push("มีสคริปต์ระบบชุดเก่าที่คัดลอกไว้ (scripts/claude/, scripts/todo-board/) — ตอนนี้ใช้ของคลังกลางแทนได้: ชี้ hook ใน .claude/settings.json ไปที่ .claude/claude-starter.mjs แล้วลบชุดเก่า (ถามเจ้าของก่อน)");
+  // The owner's rule: what a project already has stays as it is — the knowledge base adds
+  // knowledge, it does not move or delete a project's own system.
+  note.push("โปรเจกต์มีระบบชุดของตัวเอง (scripts/claude/, scripts/todo-board/) — ใช้ต่อได้ตามเดิม ไม่ต้องย้ายหรือลบ (ความรู้/กฎ/สกิลของคลังใช้ได้อยู่แล้ว) · เปลี่ยนไปใช้ระบบของคลังเฉพาะเมื่อเจ้าของขอ");
 }
 
 for (const l of ok) console.log(`✓ ${l}`);
