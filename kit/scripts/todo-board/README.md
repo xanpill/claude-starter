@@ -1,6 +1,7 @@
 # TODO board — ดู/ติ๊ก/คอมเมนต์ TODO + อนุมัติข้อความสำคัญ
 
-เปิด: ดับเบิลคลิก `todo-board.bat` ที่ root (หรือ `node scripts/todo-board/server.mjs`) → http://localhost:<`boardPort` ใน `harness.json`>
+เปิด: ดับเบิลคลิก `todo-board.bat` ที่ root ของโปรเจกต์ (หรือ `node .claude/claude-starter.mjs todo-board --open`) → http://localhost:<`boardPort` ใน `harness.json`>
+ตัว board อยู่ที่คลังกลาง (`kit/scripts/todo-board/`) ที่เดียว — ทุกโปรเจกต์ใช้ตัวนี้ ข้อมูลมาจาก `TODO.md` ของโปรเจกต์ที่เปิด
 ฟังเฉพาะ 127.0.0.1 · ใช้ Node อย่างเดียว ไม่ต้อง npm install · ปิดหน้าต่างดำ = ปิด board
 
 ## ส่วน TODO
@@ -9,7 +10,7 @@
 - `TODO.md` เป็นแหล่งข้อมูลเดียว — หน้าเว็บอ่านใหม่ทุก 2 วิ สิ่งที่ Claude เขียนจะโผล่เอง
 
 ## 📤 ข้อความสำคัญรออนุมัติ (กล่องส้ม)
-เมื่อ Claude สร้าง `.git/HOLD_NOTES` (เรื่องสำคัญต่อระบบ — ดู `.claude/rules/shared-knowledge.md`) ไฟล์ความรู้ที่แก้จะยังไม่ถูกส่ง
+เมื่อ Claude สร้าง `.git/HOLD_NOTES` (เรื่องสำคัญต่อระบบ — ดู `kit/shared-knowledge.md`) ไฟล์ความรู้ที่แก้จะยังไม่ถูกส่ง
 และขึ้นในกล่องส้มทีละก้อน (diff hunk):
 - **✓ ส่ง** = commit เฉพาะก้อนนั้น (index ชั่วคราว ไม่ดึงไฟล์อื่นติดไป) แล้วลอง push
 - **✗ ไม่ส่ง (ทิ้ง)** = ลบก้อนนั้นออกจากไฟล์ (สำเนา `.patch` อยู่ใน `.git/rejected-notes/`)
@@ -18,4 +19,4 @@
 ทดสอบ: สร้าง `.git/HOLD_NOTES` → เพิ่มบรรทัดทดลองท้าย `log.md` → กล่องส้มขึ้น → กด ✗ → บรรทัดหาย, `git status` สะอาด, HOLD_NOTES หาย
 
 ## Test
-`node --test "scripts/**/*.test.mjs"` (`todo-md.test.mjs` = TODO parser/ย้ายข้อ, `notes.test.mjs` = แยก diff/ทิ้งก้อน/รายชื่อไฟล์ความรู้)
+จาก root ของคลังกลาง: `node --test` (`todo-md.test.mjs` = TODO parser/ย้ายข้อ, `notes.test.mjs` = แยก diff/ทิ้งก้อน/รายชื่อไฟล์ความรู้)

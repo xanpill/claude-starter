@@ -1,8 +1,8 @@
-<!-- ติดตั้งจากคลังกลาง claude-starter (rules/learning.md) — แก้ที่ ~/.claude-starter/rules แล้ว sync อย่าแก้สำเนานี้ -->
+<!-- คลังกลาง claude-starter: rules/learning.md — ~/.claude/rules/claude-starter เป็นทางลัดมาที่โฟลเดอร์นี้ (ไม่มีสำเนา) · แก้ตามสกิล kb-contribute -->
 # คลังกลางต้องฉลาดขึ้นทุกโปรเจกต์
 
-คลังความรู้ส่วนกลาง = https://github.com/xanpill/claude-starter (private) · สำเนาในเครื่อง `~/.claude-starter`
-สกิลในคลังติดตั้งอยู่ใน `~/.claude/skills/` แล้ว · สารบัญทั้งหมด: `~/.claude-starter/CATALOG.md`
+คลังความรู้ส่วนกลาง = https://github.com/xanpill/claude-starter · อยู่ในเครื่องที่เดียว: `~/.claude-starter`
+สกิลในคลังใช้ได้แล้ว (ทางลัดใน `~/.claude/skills/` ชี้มาที่คลัง) · สารบัญทั้งหมด: `~/.claude-starter/CATALOG.md`
 
 ## ใช้ก่อน
 ก่อนออกแบบหรือแก้เรื่องใหญ่ ดูว่าคลังมีสกิลตรงเรื่องไหม → มี = ทำตาม (ทำต่างได้ แต่บอกเจ้าของว่าต่างเพราะอะไร)

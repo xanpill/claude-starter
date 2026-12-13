@@ -1,21 +1,27 @@
 #!/usr/bin/env node
-// Claude Code SessionStart hook (.claude/settings.json). Every new session in this repo:
+// SessionStart hook of every kit project (.claude/settings.json → .claude/claude-starter.mjs
+// → here, in the central knowledge base). On a new session, /clear, and after a compaction:
 //   1. git fetch + fast-forward (or rebase local-only commits) onto origin/<branch>,
 //      so a second machine's notes/code arrive before Claude reads anything.
 //   2. Warn about knowledge notes held for the owner's ✓ on the TODO board.
 //   3. Remind Claude what to read first, and whether the project still needs a kickoff.
-//   4. Refresh the central knowledge base (claude-starter, ~/.claude-starter) at most
-//      every 12 hours, so skills/rules another machine added reach this one too.
-// stdout of a SessionStart hook is added to Claude's context.
+//   4. Refresh the central knowledge base itself (git pull + its links in ~/.claude) at
+//      most every 12 hours, so skills/rules another machine added reach this one too.
+//   5. Print the project rules (kit/shared-knowledge.md). They live centrally, not in each
+//      project, so this is how Claude gets them — again after every compaction.
+// After a compaction only 2, 3 and 5 run. stdout is added to Claude's context.
 // It must never block a session: every failure is reported as text and we exit 0.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { REPO, loadConfig, machine } from "./config.mjs";
 import { isKnowledge } from "./knowledge-paths.mjs";
 
+/** Root of the central knowledge base this script belongs to (kit/scripts/claude → up 3). */
+const KB = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const RULES = join(KB, "kit", "shared-knowledge.md");
 const started = Date.now();
 const cfg = loadConfig();
 const me = machine(cfg);
@@ -24,6 +30,22 @@ const out = [];
 
 const git = (args, timeout = 20000) =>
   execFileSync("git", args, { cwd: REPO, encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/** What started this session: startup | resume | clear | compact (hook input on stdin). */
+async function source() {
+  if (process.stdin.isTTY) return "startup";
+  try {
+    const raw = await new Promise((ok) => {
+      let s = "";
+      process.stdin.on("data", (d) => (s += d));
+      process.stdin.on("end", () => ok(s));
+      setTimeout(() => ok(s), 2000);
+    });
+    return (raw && JSON.parse(raw).source) || "startup";
+  } catch {
+    return "startup";
+  }
+}
 
 function hasRemote() {
   try { return git(["remote"]).split("\n").includes("origin"); } catch { return false; }
@@ -96,34 +118,43 @@ function reminders() {
   out.push(`- ก่อนเริ่มงานอ่าน: log.md, TODO.md${local}`);
 }
 
-// ── 4. central knowledge base (shared by every project on this machine) ──
-// kb.mjs pulls ~/.claude-starter and installs its skills into ~/.claude/skills (picked
-// up live) and its rules into ~/.claude/rules/claude-starter (from the next session).
+// ── 4. the central knowledge base (shared by every project on this machine) ──
+// kb.mjs pulls the KB and keeps ~/.claude/skills/<name> and ~/.claude/rules/claude-starter
+// linked into it (skills are picked up live, rules from the next session).
 // --if-older keeps this to one network round-trip per 12 hours per machine.
 function centralKB() {
   if (cfg.kbSync === false) return;
-  const kb = process.env.CLAUDE_STARTER_HOME || join(homedir(), ".claude-starter");
-  const tool = join(kb, "tools", "kb.mjs");
-  if (!existsSync(tool)) {
-    out.push('- 📚 เครื่องนี้ยังไม่มีคลังความรู้ส่วนกลาง (~/.claude-starter) — ติดตั้งได้โดยบอก Claude ว่า "ไปอ่านคลังความรู้ส่วนกลางที่ https://github.com/xanpill/claude-starter"');
-    return;
-  }
+  const tool = join(KB, "tools", "kb.mjs");
+  if (!existsSync(tool)) return;
   // The hook has 90 s in total; never let the KB refresh push it past that.
   if (Date.now() - started > 45000) { out.push("- 📚 ข้ามการอัปเดตคลังกลางรอบนี้ (git ช้า)"); return; }
   try {
     const text = execFileSync(process.execPath, [tool, "sync", "--quiet", "--if-older", "12"], {
-      cwd: kb, encoding: "utf8", timeout: 35000, stdio: ["ignore", "pipe", "pipe"],
+      cwd: KB, encoding: "utf8", timeout: 35000, stdio: ["ignore", "pipe", "pipe"],
     }).trim();
     for (const line of text.split("\n").filter(Boolean)) out.push(`- ${line.trim()}`);
   } catch (e) {
-    out.push(`- ! อัปเดตคลังกลางไม่สำเร็จ (ใช้สกิลที่ติดตั้งไว้แล้วไปก่อน): ${String(e.message).split("\n")[0]}`);
+    out.push(`- ! อัปเดตคลังกลางไม่สำเร็จ (ใช้สกิลที่มีอยู่ไปก่อน): ${String(e.message).split("\n")[0]}`);
   }
 }
 
-try { sync(); } catch (e) { out.push(`! sync ผิดพลาด: ${String(e.message).split("\n")[0]}`); }
+// ── 5. the project rules, from the central knowledge base ──
+function projectRules() {
+  try {
+    out.push("", readFileSync(RULES, "utf8").replace(/^﻿/, "").trim());
+  } catch {
+    out.push(`- ! อ่านกติกาโปรเจกต์จากคลังกลางไม่ได้ (${RULES})`);
+  }
+}
+
+const src = await source();
+if (src !== "compact") {
+  try { sync(); } catch (e) { out.push(`! sync ผิดพลาด: ${String(e.message).split("\n")[0]}`); }
+}
 pendingNotes();
 reminders();
-centralKB();
-console.log(`[session-start · ${me.label} · ${cfg.project}] (กติกา: .claude/rules/shared-knowledge.md)`);
+if (src !== "compact") centralKB();
+projectRules();
+console.log(`[claude-starter · ${me.label} · ${cfg.project}]${src === "compact" ? " (หลังสรุปบทสนทนา)" : ""}`);
 console.log(out.join("\n"));
 process.exit(0);

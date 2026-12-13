@@ -1,6 +1,6 @@
-// Shared settings for the harness scripts (hooks + TODO board), read from
-// harness.json at the repo root. Every field has a safe default, so a missing or
-// broken harness.json never stops a session.
+// Shared settings for the project system (hooks + TODO board), read from harness.json
+// at the project root. Every field has a safe default, so a missing or broken
+// harness.json never stops a session.
 //
 //   {
 //     "project":   "My App",          // shown on the TODO board
@@ -9,16 +9,18 @@
 //     "autoSync":  true,              // Stop hook commits + pushes at the end of every turn
 //     "kbSync":    true,              // SessionStart refreshes the central knowledge base
 //                                     //   (~/.claude-starter → ~/.claude) at most every 12 hours
-//     "machines":  { "DESKTOP-ABC": "เครื่อง Ducker" }   // COMPUTERNAME → friendly name
+//     "machines":  { "DESKTOP-ABC": "เครื่อง Home" }   // COMPUTERNAME → friendly name
 //   }
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { hostname } from "node:os";
-import { fileURLToPath } from "node:url";
 
-/** Repo root = two folders above scripts/claude. */
-export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+/**
+ * The project these scripts work on. They live in the central knowledge base, so the
+ * project's launcher (.claude/claude-starter.mjs) passes its root in CLAUDE_STARTER_PROJECT.
+ */
+export const REPO = resolve(process.env.CLAUDE_STARTER_PROJECT || process.cwd());
 
 const DEFAULTS = { project: "Project", branch: "main", boardPort: 8790, autoSync: true, kbSync: true, machines: {} };
 
@@ -32,7 +34,7 @@ export function loadConfig(repo = REPO) {
 }
 
 /**
- * Which machine is this? → { label: "เครื่อง Ducker", slug: "ducker" }.
+ * Which machine is this? → { label: "เครื่อง Home", slug: "home" }.
  * Looks up COMPUTERNAME (or hostname) in harness.json "machines"; unknown machines
  * fall back to their hostname so commits still say where they came from.
  */

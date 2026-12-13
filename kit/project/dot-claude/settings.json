@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup|clear|compact", "hooks": [{ "type": "command", "command": "node .claude/claude-starter.mjs session-start", "timeout": 90 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node .claude/claude-starter.mjs stop-check", "timeout": 60 }] }
+    ]
+  }
+}

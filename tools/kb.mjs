@@ -1,27 +1,30 @@
 #!/usr/bin/env node
 // claude-starter — tool for the central knowledge base. No dependencies, Node.js 22+.
 //
-//   node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <hours>]
-//       Fast-forward this clone from GitHub (never over local edits), then install
-//         skills/<name>/ → ~/.claude/skills/<name>/          (Claude picks skills up live)
-//         rules/*.md     → ~/.claude/rules/claude-starter/  (loaded by every new session)
-//       Only folders carrying our marker file are ever replaced or removed: a skill the
-//       owner made by hand under the same name is left alone and reported.
+//   node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <hours>] [--copy | --link]
+//       Fast-forward this clone from GitHub (never over local edits), then link
+//         ~/.claude/skills/<name>        → skills/<name>/  (Claude picks skills up live)
+//         ~/.claude/rules/claude-starter → rules/          (loaded by every new session)
+//       Links, not copies: everything lives in this one git clone. Only our own links and
+//       old marked copies are ever replaced or removed — a skill the owner made by hand
+//       under the same name is left alone and reported. --copy: copies instead (for a
+//       drive without links; remembered) · --link: back to links.
 //   node tools/kb.mjs check [--ci]
 //       Validate every skill and rule, then rebuild CATALOG.md
 //       (--ci: fail instead of rewriting when the catalog is stale).
 //   node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
-//       Create a project from kit/ (default parent: ~/Downloads/ClaudeWork).
+//       Create a project from kit/project/ (default parent: ~/Downloads/ClaudeWork). The
+//       project gets its own files only; hooks + TODO board run from kit/ via the launcher.
 //   node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]
-//       Add kit/ to an existing project: copies only missing files, never overwrites,
-//       and commits only the kit's own files (never the owner's uncommitted work).
+//       Add kit/project/ to an existing project: copies only missing files, never
+//       overwrites, and commits only the kit's own files (never the owner's uncommitted work).
 //
 // Env: CLAUDE_HOME overrides ~/.claude (tests point it at a temp folder).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync,
-  rmdirSync, rmSync, statSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync,
+  renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
@@ -244,7 +247,7 @@ export function validate(kb = KB) {
   }
   // Inside this repo the kit must stay inert: a real CLAUDE.md or .claude/ here would be
   // loaded as live instructions/skills by any Claude session opened on the repo.
-  for (const p of ["kit/.claude", "kit/CLAUDE.md"]) {
+  for (const p of ["kit/.claude", "kit/CLAUDE.md", "kit/project/.claude", "kit/project/CLAUDE.md"]) {
     if (existsSync(join(kb, p))) errors.push(`${p}: ใน kit ต้องชื่อ dot-claude/ และ CLAUDE.md.tmpl (ชื่อจริงทำให้ Claude ที่เปิด repo นี้โหลดเป็นของจริง)`);
   }
   return { errors, warnings, skills, rules };
@@ -269,7 +272,7 @@ export function renderCatalog(skills, rules) {
     "# สารบัญคลังความรู้ (CATALOG)",
     "",
     `> สร้างอัตโนมัติด้วย \`node tools/kb.mjs check\` — ห้ามแก้มือ · สกิล ${ok.length} ตัว · กฎ ${rules.length} ไฟล์`,
-    "> ติดตั้งลงเครื่องด้วย `node tools/kb.mjs sync` → สกิลไปที่ `~/.claude/skills/<ชื่อ>/` · กฎไปที่ `~/.claude/rules/claude-starter/`",
+    "> ติดตั้งลงเครื่องด้วย `node tools/kb.mjs sync` → ทางลัด `~/.claude/skills/<ชื่อ>` และ `~/.claude/rules/claude-starter` ชี้มาที่โฟลเดอร์ในคลังนี้ (ไม่มีสำเนา)",
     "",
     "## กฎ (โหลดอัตโนมัติทุก session)",
     "",
@@ -360,12 +363,6 @@ export function pullKB(kb = KB) {
   return r;
 }
 
-function sameTree(a, b) {
-  const fa = walkFiles(a);
-  const fb = walkFiles(b);
-  return fa.length === fb.length && fa.every((f, i) => f === fb[i] && readFileSync(join(a, f)).equals(readFileSync(join(b, f))));
-}
-
 function markDir(dir) {
   const f = join(dir, MARK);
   if (!existsSync(f)) {
@@ -403,15 +400,73 @@ function removeDir(dir) {
   }
 }
 
+// ── installing into ~/.claude: links, not copies ──
+// ~/.claude/skills/<name> and ~/.claude/rules/claude-starter are links INTO this clone,
+// so there is one copy of everything: an edit here is live in every project at once and
+// shows up in git. Windows: a junction (no admin rights needed) · elsewhere: a symlink.
+// Only where links are impossible (or after `sync --copy`) do we fall back to marked copies.
+const LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
+const TRASH = ".claude-starter-old"; // <home>/<this>/: replaced copies, deleted once free
+
+const lstatOrNull = (p) => { try { return lstatSync(p); } catch { return null; } };
+/** Absolute target of a link (also a broken one), or null when p is not a link. */
+function linkTarget(p) {
+  const st = lstatOrNull(p);
+  if (!st || !st.isSymbolicLink()) return null;
+  try { return resolve(dirname(p), readlinkSync(p)); } catch { return null; }
+}
+const norm = (p) => {
+  const r = resolve(p).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? r.toLowerCase() : r;
+};
+const samePath = (a, b) => norm(a) === norm(b);
+/** Is p "<a claude-starter clone>/skills/<name>" (sub = "skills") or "<clone>/rules"? */
+function inSomeKB(p, sub) {
+  const parent = sub === "rules" ? p : dirname(p);
+  return basename(parent) === sub && existsSync(join(dirname(parent), "tools", "kb.mjs"));
+}
+const isOurCopy = (dir) => existsSync(join(dir, MARK)) || existsSync(join(dir, OLD_MARK));
+
+/** A link at `to` → `from` (`to` must not exist); a marked copy where links are impossible. */
+function place(from, to, copy) {
+  if (!copy) {
+    try { symlinkSync(from, to, LINK_TYPE); return "link"; } catch { /* e.g. a drive without links */ }
+  }
+  mirrorDir(from, to);
+  return "copy";
+}
+
 /**
- * Install skills/<name>/ into <home>/skills/<name>/.
- * Ours (MARK) → updated when different · old library (OLD_MARK) → adopted ·
- * unmarked same name → the owner's own: left alone (conflict) ·
- * ours but gone from the KB → removed · names in `skip` (failed check) → not touched.
+ * Our old copy at `to` → a link. The copy is moved aside first (one atomic rename), so a
+ * folder held open by a running Claude Code is never left half-deleted: if it cannot be
+ * moved it simply stays a (refreshed) copy and the next sync tries again.
  */
-export function installSkills(kb, home, skip = new Set()) {
+function replaceCopy(from, to, home, copy) {
+  if (copy) { mirrorDir(from, to); return "copy"; }
+  const trash = join(home, TRASH);
+  const aside = join(trash, `${basename(dirname(to))}-${basename(to)}-${Date.now()}`);
+  try { mkdirSync(trash, { recursive: true }); renameSync(to, aside); } catch { mirrorDir(from, to); return "copy"; }
+  try { symlinkSync(from, to, LINK_TYPE); } catch { renameSync(aside, to); mirrorDir(from, to); return "copy"; }
+  try { rmSync(aside, { recursive: true, force: true }); } catch { /* emptied by a later sync */ }
+  return "link";
+}
+
+function emptyTrash(home) {
+  try { rmSync(join(home, TRASH), { recursive: true, force: true }); } catch { /* still in use */ }
+}
+
+/**
+ * Make <home>/skills/<name> point at <kb>/skills/<name> for every skill in the KB.
+ * Ours = a link into a claude-starter clone, or a copy carrying MARK / OLD_MARK:
+ *   missing → linked · our copy → becomes a link · our link to another clone, or a broken
+ *   link → relinked · anything else under that name is the owner's own → left alone
+ *   (conflict). A skill dropped from the KB → its broken link / old copy is removed.
+ *   Names in `skip` (failed the check) get no new link.
+ * Links are only ever unlinked, never deleted through, so the KB's files are never touched.
+ */
+export function installSkills(kb, home, { skip = new Set(), copy = false } = {}) {
   const dst = join(home, "skills");
-  const rep = { added: [], updated: [], adopted: [], removed: [], unchanged: [], conflicts: [], failed: [] };
+  const rep = { added: [], converted: [], relinked: [], removed: [], conflicts: [], copies: [], failed: [], total: 0 };
   mkdirSync(dst, { recursive: true });
   const names = loadSkills(kb).filter((s) => !s.missing).map((s) => s.folder);
   for (const name of names) {
@@ -419,44 +474,122 @@ export function installSkills(kb, home, skip = new Set()) {
     const from = join(kb, "skills", name);
     const to = join(dst, name);
     try {
-      if (!existsSync(to)) { mirrorDir(from, to); rep.added.push(name); continue; }
-      const ours = existsSync(join(to, MARK));
-      const old = existsSync(join(to, OLD_MARK));
-      if (!ours && !old) { rep.conflicts.push(name); continue; }
-      if (sameTree(from, to) && ours) { rep.unchanged.push(name); continue; }
-      mirrorDir(from, to);
-      (ours ? rep.updated : rep.adopted).push(name);
+      const st = lstatOrNull(to);
+      const target = linkTarget(to);
+      let how;
+      if (!st) {
+        how = place(from, to, copy);
+        rep.added.push(name);
+      } else if (target) {
+        const here = samePath(target, from);
+        if (here && !copy) { rep.total++; continue; }
+        if (!here && existsSync(to) && !inSomeKB(target, "skills")) { rep.conflicts.push(name); continue; }
+        unlinkSync(to);
+        how = place(from, to, copy);
+        if (!here) rep.relinked.push(name);
+      } else if (st.isDirectory() && isOurCopy(to)) {
+        how = replaceCopy(from, to, home, copy);
+        if (how === "link") rep.converted.push(name);
+      } else {
+        rep.conflicts.push(name);
+        continue;
+      }
+      if (how === "copy") rep.copies.push(name);
+      rep.total++;
     } catch (e) {
       rep.failed.push(`${name} (${firstLine(e)})`);
     }
   }
   for (const d of readdirSync(dst, { withFileTypes: true })) {
-    if (!d.isDirectory() || names.includes(d.name)) continue;
+    if (names.includes(d.name)) continue;
     const p = join(dst, d.name);
-    if (existsSync(join(p, MARK))) { removeDir(p); rep.removed.push(d.name); }
+    try {
+      const target = linkTarget(p);
+      if (target) {
+        // Our link whose skill this KB no longer has → unlink (the link only).
+        if (!existsSync(p) && samePath(dirname(target), join(kb, "skills"))) { unlinkSync(p); rep.removed.push(d.name); }
+      } else if (d.isDirectory() && existsSync(join(p, MARK))) {
+        removeDir(p);
+        rep.removed.push(d.name);
+      }
+    } catch (e) {
+      rep.failed.push(`${d.name} (${firstLine(e)})`);
+    }
   }
   return rep;
 }
 
-/** Mirror rules/*.md into <home>/rules/claude-starter/ (a folder this tool owns). */
-export function installRules(kb, home) {
-  const dst = join(home, "rules", RULES_SUBDIR);
-  const rep = { added: [], updated: [], removed: [], unchanged: [], conflict: false };
-  if (existsSync(dst) && !existsSync(join(dst, MARK)) && readdirSync(dst).length) { rep.conflict = true; return rep; }
-  mkdirSync(dst, { recursive: true });
-  const files = loadRules(kb).map((r) => r.file);
-  for (const f of files) {
-    const a = join(kb, "rules", f);
-    const b = join(dst, f);
-    if (!existsSync(b)) { copyFileSync(a, b); rep.added.push(f); }
-    else if (!readFileSync(a).equals(readFileSync(b))) { copyFileSync(a, b); rep.updated.push(f); }
-    else rep.unchanged.push(f);
+/** Make <home>/rules/claude-starter point at <kb>/rules (ownership as for skills). */
+export function installRules(kb, home, { copy = false } = {}) {
+  const from = join(kb, "rules");
+  const to = join(home, "rules", RULES_SUBDIR);
+  const rep = { action: null, copy: false, conflict: false, failed: null };
+  try {
+    mkdirSync(dirname(to), { recursive: true });
+    const st = lstatOrNull(to);
+    const target = linkTarget(to);
+    if (!st) {
+      rep.copy = place(from, to, copy) === "copy";
+      rep.action = "added";
+    } else if (target) {
+      const here = samePath(target, from);
+      if (here && !copy) return rep;
+      if (!here && existsSync(to) && !inSomeKB(target, "rules")) { rep.conflict = true; return rep; }
+      unlinkSync(to);
+      rep.copy = place(from, to, copy) === "copy";
+      if (!here) rep.action = "relinked";
+    } else if (st.isDirectory() && (existsSync(join(to, MARK)) || !readdirSync(to).length)) {
+      rep.copy = replaceCopy(from, to, home, copy) === "copy";
+      if (!rep.copy) rep.action = "converted";
+    } else {
+      rep.conflict = true;
+    }
+  } catch (e) {
+    rep.failed = firstLine(e);
   }
-  for (const f of readdirSync(dst)) {
-    if (f.endsWith(".md") && !files.includes(f)) { rmSync(join(dst, f), { force: true }); rep.removed.push(f); }
-  }
-  markDir(dst);
   return rep;
+}
+
+/** What changed in skills/ and rules/ between two commits (for the sync report). */
+export function kbChanges(kb, from, to) {
+  const r = { skills: { added: [], updated: [], removed: [] }, rules: { added: [], updated: [], removed: [] } };
+  if (!from || !to || from === to) return r;
+  let lines;
+  try {
+    lines = git(kb, ["diff", "--name-status", "--no-renames", `${from}..${to}`, "--", "skills", "rules"]).split("\n").filter(Boolean);
+  } catch {
+    return r;
+  }
+  const kind = (s) => (s === "A" ? "added" : s === "D" ? "removed" : "updated");
+  const skills = new Map(); // name → status of its SKILL.md, else "M"
+  for (const line of lines) {
+    const [status, file] = line.split("\t");
+    let m;
+    if ((m = /^skills\/([^/]+)\/(.+)$/.exec(file))) {
+      if (m[2] === "SKILL.md") skills.set(m[1], status[0]);
+      else if (!skills.has(m[1])) skills.set(m[1], "M");
+    } else if ((m = /^rules\/([^/]+\.md)$/.exec(file))) {
+      r.rules[kind(status[0])].push(m[1]);
+    }
+  }
+  for (const [name, status] of skills) r.skills[kind(status)].push(name);
+  return r;
+}
+
+/**
+ * kb-contribute commits from this clone. A machine with no git identity at all gets a
+ * neutral one for this clone only — never a personal e-mail (the repository is public).
+ */
+export function ensureIdentity(kb) {
+  if (!existsSync(join(kb, ".git"))) return false;
+  try { git(kb, ["config", "user.email"]); return false; } catch { /* none set */ }
+  try {
+    git(kb, ["config", "user.name", "claude-starter"]);
+    git(kb, ["config", "user.email", "claude-starter@localhost.invalid"]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readState(kb) {
@@ -466,67 +599,82 @@ function writeState(kb, st) {
   try { writeFileSync(join(kb, STATE_FILE), `${JSON.stringify(st, null, 2)}\n`); } catch { /* read-only clone */ }
 }
 
-/** Pull + install. Returns null when skipped by ifOlderHours. */
-export function sync({ kb = KB, home = claudeHome(), pull = true, ifOlderHours = null } = {}) {
+/**
+ * Pull + link. Returns null when skipped by ifOlderHours.
+ * mode "copy" / "link" switches how this machine installs (remembered in the state file).
+ */
+export function sync({ kb = KB, home = claudeHome(), pull = true, ifOlderHours = null, mode = null } = {}) {
   const state = readState(kb);
   if (ifOlderHours != null && state.lastSync && Date.now() - Date.parse(state.lastSync) < ifOlderHours * 3600e3) return null;
+  const copy = (mode || state.mode || "link") === "copy";
+  const identity = ensureIdentity(kb);
   const fetched = pull ? pullKB(kb) : { pulled: [], notes: [] };
   const head = headOf(kb);
   const { errors } = validate(kb);
   const broken = new Set(errors.map((e) => (/^skills\/([^/\s:]+)/.exec(e) || [])[1]).filter(Boolean));
-  const skills = installSkills(kb, home, broken);
-  const rules = installRules(kb, home);
-  const since = state.lastHead && head && state.lastHead !== head ? logBetween(kb, state.lastHead, head) : [];
-  writeState(kb, { lastSync: new Date().toISOString(), lastHead: head || state.lastHead || null });
-  const total = loadSkills(kb).filter((s) => !s.missing).length;
-  return { head, first: !state.lastSync, fetched, since, skills, rules, broken: [...broken], total };
+  emptyTrash(home);
+  const skills = installSkills(kb, home, { skip: broken, copy });
+  const rules = installRules(kb, home, { copy });
+  const from = state.lastHead && head && state.lastHead !== head ? state.lastHead : null;
+  const since = from ? logBetween(kb, from, head) : [];
+  const changes = kbChanges(kb, from, head);
+  writeState(kb, { lastSync: new Date().toISOString(), lastHead: head || state.lastHead || null, mode: copy ? "copy" : "link" });
+  return { head, first: !state.lastSync, copy, identity, fetched, since, changes, skills, rules, broken: [...broken] };
 }
 
 const names = (xs, max = 6) => (xs.length ? ` (${xs.slice(0, max).join(", ")}${xs.length > max ? ` +${xs.length - max}` : ""})` : "");
-function counts(rep) {
-  const parts = [];
-  if (rep.added && rep.added.length) parts.push(`เพิ่ม ${rep.added.length}${names(rep.added)}`);
-  if (rep.updated && rep.updated.length) parts.push(`อัปเดต ${rep.updated.length}${names(rep.updated)}`);
-  if (rep.adopted && rep.adopted.length) parts.push(`รับช่วงจากคลังเดิม ${rep.adopted.length}${names(rep.adopted)}`);
-  if (rep.removed && rep.removed.length) parts.push(`ถอด ${rep.removed.length}${names(rep.removed)}`);
-  return parts.join(", ");
-}
 
 export function formatSync(r, { kb = KB, home = claudeHome(), quiet = false } = {}) {
   const s = r.skills;
   const ru = r.rules;
-  const skillsChanged = s.added.length + s.updated.length + s.adopted.length + s.removed.length;
-  const rulesChanged = ru.added.length + ru.updated.length + ru.removed.length;
+  const ch = r.changes;
   const notes = [...r.fetched.notes];
   if (s.conflicts.length) notes.push(`! มีสกิลชื่อเดียวกันที่เจ้าของสร้างเองใน ~/.claude/skills — ไม่ทับ: ${s.conflicts.join(", ")}`);
   if (s.failed.length) notes.push(`! ติดตั้งสกิลไม่สำเร็จ: ${s.failed.join(", ")}`);
-  if (r.broken.length) notes.push(`! สกิลที่ตรวจไม่ผ่าน ไม่ได้ติดตั้ง/อัปเดต: ${r.broken.join(", ")} (รัน node tools/kb.mjs check)`);
+  if (r.broken.length) notes.push(`! สกิลที่ตรวจไม่ผ่าน ยังไม่ติดตั้ง: ${r.broken.join(", ")} (รัน node tools/kb.mjs check)`);
   if (ru.conflict) notes.push(`! มีโฟลเดอร์ ~/.claude/rules/${RULES_SUBDIR} ที่ไม่ได้มาจากคลัง — ไม่ทับ`);
+  if (ru.failed) notes.push(`! ติดตั้งกฎไม่สำเร็จ: ${ru.failed}`);
+  const copies = [...s.copies, ...(ru.copy ? ["(กฎ)"] : [])];
+  if (copies.length && !r.copy) notes.push(`! ยังเป็นสำเนา ทำทางลัดไม่ได้ (โฟลเดอร์ถูกใช้อยู่?): ${copies.join(", ")} — sync ครั้งหน้าจะลองใหม่`);
+  if (r.identity) notes.push(`- ตั้งชื่อผู้ commit ของคลังในเครื่องนี้เป็น "claude-starter" (เครื่องนี้ยังไม่มีชื่อใน git)`);
+
+  const linked = [];
+  if (s.added.length) linked.push(`เพิ่มสกิล ${s.added.length}${names(s.added)}`);
+  if (s.converted.length) linked.push(`เปลี่ยนสำเนาเป็นทางลัด ${s.converted.length}${names(s.converted)}`);
+  if (s.relinked.length) linked.push(`ชี้ทางลัดใหม่ ${s.relinked.length}${names(s.relinked)}`);
+  if (s.removed.length) linked.push(`ถอดสกิล ${s.removed.length}${names(s.removed)}`);
+  const edited = [];
+  if (ch.skills.updated.length) edited.push(`สกิลที่แก้${names(ch.skills.updated)}`);
+  const rulesChanged = ch.rules.added.length + ch.rules.updated.length + ch.rules.removed.length > 0 || !!ru.action;
+  const rulesTouched = [...ch.rules.added, ...ch.rules.updated, ...ch.rules.removed];
+
   if (quiet) {
-    if (!skillsChanged && !rulesChanged && !r.since.length && !notes.length) return "";
+    if (!r.since.length && !linked.length && !rulesChanged && !notes.length) return "";
     const parts = [];
     if (r.since.length) parts.push(`ของใหม่ ${r.since.length} commit: ${r.since.slice(0, 3).map((l) => l.replace(/^\S+ /, "")).join(" · ")}`);
-    if (skillsChanged) parts.push(`สกิล ${counts(s)}`);
-    if (rulesChanged) parts.push(`กฎ ${counts(ru)} (มีผลกับ session ใหม่)`);
+    parts.push(...linked, ...edited);
+    if (rulesChanged) parts.push(`กฎ${names(rulesTouched)} มีผลกับ session ใหม่`);
     return [`📚 คลังกลาง${parts.length ? `อัปเดต — ${parts.join(" · ")}` : " claude-starter:"}`, ...notes].join("\n");
   }
+  const how = r.copy ? "สำเนา (โหมด --copy)" : "ทางลัดชี้มาที่คลังนี้";
   const L = [`📚 คลังกลาง claude-starter @ ${r.head || "?"} · ${kb}`];
   if (r.first) L.push("- ติดตั้งครั้งแรกบนเครื่องนี้");
   if (r.since.length) {
     L.push(`- ของใหม่ตั้งแต่ sync ครั้งก่อน (${r.since.length} commit):`);
     for (const l of r.since.slice(0, 10)) L.push(`    · ${l}`);
   }
-  L.push(`- สกิล ${r.total} ตัว → ${join(home, "skills")}: ${counts(s) || "ไม่มีอะไรเปลี่ยน"}`);
-  const rulesTotal = ru.added.length + ru.updated.length + ru.unchanged.length;
-  L.push(`- กฎ ${rulesTotal} ไฟล์ → ${join(home, "rules", RULES_SUBDIR)}: ${counts(ru) || "ไม่มีอะไรเปลี่ยน"}` +
+  L.push(`- สกิล ${s.total} ตัว → ${join(home, "skills")} (${how}): ${[...linked, ...edited].join(", ") || "ครบแล้ว"}`);
+  const rulesAction = { added: "ติดตั้งแล้ว", converted: "เปลี่ยนสำเนาเป็นทางลัดแล้ว", relinked: "ชี้ทางลัดใหม่แล้ว" }[ru.action] || "ครบแล้ว";
+  L.push(`- กฎ ${loadRules(kb).length} ไฟล์ → ${join(home, "rules", RULES_SUBDIR)} (${how}): ${rulesAction}` +
     (rulesChanged ? " ← มีผลกับ session ใหม่ (session นี้: อ่าน rules/*.md ในคลังเอง)" : ""));
-  for (const n of notes) L.push(`- ${n}`);
+  for (const n of notes) L.push(n.startsWith("- ") ? n : `- ${n}`);
   L.push(`- สารบัญ: ${join(kb, "CATALOG.md")}`);
   return L.join("\n");
 }
 
 function cmdSync(flags) {
-  const r = sync({ pull: !flags["no-pull"], ifOlderHours: flags["if-older"] != null ? Number(flags["if-older"]) : null });
+  const mode = flags.copy ? "copy" : flags.link ? "link" : null;
+  const r = sync({ pull: !flags["no-pull"], ifOlderHours: flags["if-older"] != null ? Number(flags["if-older"]) : null, mode });
   if (!r) return;
   const text = formatSync(r, { quiet: !!flags.quiet });
   if (text) console.log(text);
@@ -571,11 +719,13 @@ function gitIdentity(dir) {
 }
 
 /**
- * Copy kit/ into a new (or, with existing: true, an existing) project folder:
- * dot-claude/ → .claude/, *.tmpl → filled in and renamed. Existing files are never
- * overwritten (.gitignore gets the missing lines; an existing CLAUDE.md gets an
- * import of CLAUDE.starter.md for the kickoff to merge). Then git init + commit
- * (+ push when a remote is given) and the kit's own self-test.
+ * Copy kit/project/ into a new (or, with existing: true, an existing) project folder:
+ * dot-claude/ → .claude/, *.tmpl → filled in and renamed. That is only the project's own
+ * files plus the launcher .claude/claude-starter.mjs — the hooks and TODO board stay in
+ * the knowledge base (kit/run.mjs). Existing files are never overwritten (.gitignore gets
+ * the missing lines; an existing CLAUDE.md gets an import of CLAUDE.starter.md for the
+ * kickoff to merge). Then git init + commit (+ push when a remote is given) and the
+ * project check (node .claude/claude-starter.mjs check).
  */
 export async function createProject(o) {
   const kb = o.kb || KB;
@@ -606,7 +756,7 @@ export async function createProject(o) {
   const fill = (s) => s.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
 
   mkdirSync(target, { recursive: true });
-  const kit = join(kb, "kit");
+  const kit = join(kb, "kit", "project");
   const written = [];
   const kept = [];
   for (const rel of walkFiles(kit)) {
@@ -632,7 +782,8 @@ export async function createProject(o) {
       continue;
     }
     mkdirSync(dirname(dest), { recursive: true });
-    if (templated) writeFileSync(dest, fill(readFileSync(from, "utf8")));
+    if (/\.(bat|cmd)$/i.test(out)) writeFileSync(dest, readFileSync(from, "utf8").replace(/\r?\n/g, "\r\n")); // cmd.exe wants CRLF
+    else if (templated) writeFileSync(dest, fill(readFileSync(from, "utf8")));
     else copyFileSync(from, dest);
     written.push(out);
   }
@@ -667,13 +818,15 @@ export async function createProject(o) {
     pushed = p.ok ? true : p.out.split("\n")[0] || "push failed";
   }
   if (o.existing && !hadGit) notes.push("! โฟลเดอร์นี้เพิ่ง git init — ไฟล์เดิมของเจ้าของยังไม่ได้ commit: ตรวจ .gitignore (ความลับ/ไฟล์ใหญ่) ก่อน");
-  if (o.existing && kept.includes(".claude/settings.json")) notes.push("! มี .claude/settings.json อยู่แล้ว — hook ซิงก์ของ kit ยังไม่ทำงาน: รวม hooks จาก kit/dot-claude/settings.json เข้าไป (ถามเจ้าของก่อน)");
+  if (o.existing && kept.includes(".claude/settings.json")) notes.push("! มี .claude/settings.json อยู่แล้ว — hook ซิงก์ของคลังยังไม่ทำงาน: รวม hooks จาก kit/project/dot-claude/settings.json ของคลังเข้าไป (ถามเจ้าของก่อน)");
 
-  // ── the kit's self-test (hooks against a throwaway git repo, TODO board) ──
+  // ── is the project wired to the central system? (read-only check through the launcher) ──
   let test = "skipped";
   if (!o.skipTest) {
-    const r = spawnSync(process.execPath, ["--test", "scripts/**/*.test.mjs"], { cwd: target, encoding: "utf8", timeout: 300000 });
-    test = r.status === 0 ? "passed" : `${r.stdout || ""}${r.stderr || ""}`.trim().split("\n").slice(-25).join("\n");
+    const r = spawnSync(process.execPath, [join(target, ".claude", "claude-starter.mjs"), "check"], {
+      cwd: target, encoding: "utf8", timeout: 60000, env: { ...process.env, CLAUDE_STARTER_HOME: kb },
+    });
+    test = r.status === 0 ? "passed" : `${r.stdout || ""}${r.stderr || ""}`.trim().split("\n").slice(-15).join("\n");
   }
   return { target, name, port, written, kept, committed, pushed, test, notes };
 }
@@ -693,18 +846,21 @@ async function cmdNew(flags, existing, positional) {
   L.push(`- git: ${r.committed ? `commit "${r.committed}"` : "ไม่มีอะไรให้ commit"} · push: ` +
     (r.pushed === true ? "✓ origin" : r.pushed ? `! ไม่ผ่าน — ${r.pushed} (สร้าง repo ว่างบน GitHub ก่อน / ตรวจสิทธิ์)` : "ยังไม่มี remote"));
   L.push(`- TODO board: todo-board.bat → http://localhost:${r.port}`);
-  L.push(`- test ของ harness: ${r.test === "passed" ? "ผ่าน ✓" : r.test === "skipped" ? "ข้าม" : `! ไม่ผ่าน\n${r.test}`}`);
+  L.push(`- ระบบ hook/TODO board: อยู่ที่คลังกลาง (${join(KB, "kit")}) — โปรเจกต์มีแค่ .claude/claude-starter.mjs เรียกไป`);
+  L.push(`- ตรวจการต่อระบบ (check): ${r.test === "passed" ? "ผ่าน ✓" : r.test === "skipped" ? "ข้าม" : `! ยังไม่ครบ\n${r.test}`}`);
   for (const n of r.notes) L.push(`- ${n}`);
   L.push("ต่อไป: skill project-kickoff — ย้าย session, ตั้งโครงตาม stack, เติม CLAUDE.md / docs / TODO / log");
   console.log(L.join("\n"));
-  if (r.test !== "passed" && r.test !== "skipped") process.exitCode = 1;
+  // A new project must come out complete; an adopted one may still need the owner's OK on its hooks.
+  if (r.test !== "passed" && r.test !== "skipped" && !existing) process.exitCode = 1;
 }
 
 // ───────────────────────── CLI ─────────────────────────
 
 const USAGE = `claude-starter — คลังความรู้ส่วนกลาง (${REPO_URL})
 
-  node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <ชม.>]   ดึงของใหม่ + ติดตั้งสกิล/กฎลง ~/.claude
+  node tools/kb.mjs sync  [--quiet] [--no-pull] [--if-older <ชม.>] [--copy | --link]
+                                                                      ดึงของใหม่ + ทำทางลัดสกิล/กฎใน ~/.claude มาที่คลังนี้
   node tools/kb.mjs check [--ci]                                      ตรวจทุกสกิล/กฎ + สร้าง CATALOG.md
   node tools/kb.mjs new <Name> [--parent <dir>] [--remote <url>] [--machine <label>] [--skip-test]
   node tools/kb.mjs adopt <folder> [--name <Name>] [--machine <label>] [--skip-test]`;

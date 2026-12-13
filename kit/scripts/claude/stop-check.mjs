@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Claude Code Stop hook (.claude/settings.json) — when a turn ends, anything left
-// uncommitted / unpushed is committed and pushed, so the next session (or the other
-// machine) sees it. The *writing* of notes is still Claude's job; this only ships them.
+// Stop hook of every kit project (.claude/settings.json → .claude/claude-starter.mjs → here,
+// in the central knowledge base) — when a turn ends, anything left uncommitted / unpushed
+// is committed and pushed, so the next session (or the other machine) sees it. The
+// *writing* of notes is still Claude's job; this only ships them.
 //
 //   1. git add -A (respects .gitignore) + secret guard
 //      — knowledge files (knowledge-paths.mjs) included UNLESS .git/HOLD_NOTES exists:
@@ -38,7 +39,7 @@ const blockedBefore = !!input.stop_hook_active;
 
 function fail(msg) {
   if (blockedBefore) process.exit(0); // already told Claude once this turn
-  process.stderr.write(`🔴 auto-sync (.claude/rules/shared-knowledge.md): ${msg}\n` +
+  process.stderr.write(`🔴 auto-sync (กติกา: ข้อความตอนเริ่ม session · ~/.claude-starter/kit/shared-knowledge.md): ${msg}\n` +
     "แก้ให้ขึ้น git ได้ หรือบอกผู้ใช้ตรงๆ ในคำตอบว่าอะไรยังไม่ขึ้น git และทำไม\n");
   process.exit(2);
 }

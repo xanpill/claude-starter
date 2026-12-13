@@ -7,8 +7,8 @@ describe("machine()", () => {
   it("uses the friendly name from harness.json, matched case-insensitively", () => {
     // Same lookup as machine(): COMPUTERNAME on Windows, hostname elsewhere (CI runs on Linux).
     const host = process.env.COMPUTERNAME || hostname();
-    const m = machine({ machines: { [host.toLowerCase()]: "เครื่อง Ducker" } });
-    expect(m).toMatchObject({ label: "เครื่อง Ducker", slug: "ducker" });
+    const m = machine({ machines: { [host.toLowerCase()]: "เครื่อง Home" } });
+    expect(m).toMatchObject({ label: "เครื่อง Home", slug: "home" });
   });
   it("falls back to the hostname for an unknown machine", () => {
     const m = machine({ machines: {} });

@@ -1,16 +1,16 @@
-# คลังความรู้อยู่ใน git — ช่องทางเดียวที่ session ถัดไป / เครื่องอื่นรู้เรื่อง
+# กติกาโปรเจกต์: คลังความรู้อยู่ใน git — ช่องทางเดียวที่ session ถัดไป / เครื่องอื่นรู้เรื่อง
 
 ## ทำไม
 แชทไม่ถูกเก็บข้าม session และไม่ซิงก์ข้ามเครื่อง — อะไรที่อยู่แค่ในแชท = session หน้าไม่รู้ = เหมือนไม่เคยเกิดขึ้น
 เครื่องที่ใช้โปรเจกต์นี้อยู่ใน `harness.json` → `machines` (ชื่อคอมพิวเตอร์ → ชื่อเรียก) · เพิ่มเครื่องใหม่ = เพิ่มบรรทัดที่นั่น
 
-## คลังความรู้ = ไฟล์เหล่านี้ (รายการจริง `scripts/claude/knowledge-paths.mjs`)
+## คลังความรู้ = ไฟล์เหล่านี้ (รายการจริง `kit/scripts/claude/knowledge-paths.mjs` ในคลังกลาง)
 `CLAUDE.md` (ทุกโฟลเดอร์), `.claude/rules/*`, `.claude/skills/*`, `log.md`, `TODO.md`, `HOST.md` (ถ้ามี), `docs/*`
 - รู้อะไรใหม่ที่ session ต่อไปควรรู้ → เขียนลงไฟล์ที่ตรงเรื่อง แล้ว commit + push ในเทิร์นเดียวกัน
 - ⛔ อย่าเก็บความรู้ของโปรเจกต์ใน memory ส่วนตัวของ Claude (`~/.claude/projects/*/memory`) — ไม่ซิงก์
 - ของเฉพาะเครื่องเดียว (ไม่ใช่ความลับ) → `CLAUDE.local.md` (ไม่อยู่ใน git) · ความลับ → `.env` เท่านั้น
 - `TODO.local.md` (ไม่อยู่ใน git) = งานที่เจ้าของกด "🏠 ไม่ต้องแชร์" บน board — อ่านด้วยตอนเริ่ม session
-- จดใน `log.md` ให้บอกว่าทำที่เครื่องไหน เช่น `(เครื่อง Ducker)`
+- จดใน `log.md` ให้บอกว่าทำที่เครื่องไหน เช่น `(เครื่อง Home)`
 
 ## ก่อนจบทุกเทิร์นที่มีการตัดสินใจ / ค้นพบ / เปลี่ยนแปลง / งานค้าง
 จดลงไฟล์ที่ตรงเรื่อง → รัน test → commit → `git pull --rebase` → push
@@ -26,13 +26,16 @@
 - กติกานี้ใช้กับไฟล์ความรู้ **ของโปรเจกต์นี้** · คลังกลาง (`~/.claude-starter`) มีกติกาของตัวเอง → skill `kb-contribute`
   (เพิ่มสกิลใหม่ได้เลยแล้วบอกเจ้าของ · แก้ของเดิมถามก่อน)
 
-## อัตโนมัติ (hook ใน `.claude/settings.json`)
-- **SessionStart** (`scripts/claude/session-start.mjs`): fetch + fast-forward/rebase จาก `origin/<branch>`, สรุปว่ามีอะไรใหม่,
-  เตือนข้อความที่พักไว้, เตือนให้อ่าน log/TODO, เตือนถ้ายังไม่ kickoff
+## อัตโนมัติ (hook ใน `.claude/settings.json` → `.claude/claude-starter.mjs` → ระบบในคลังกลาง `~/.claude-starter/kit`)
+- ระบบ hook และ TODO board อยู่ที่คลังกลางที่เดียว — **ห้ามคัดลอกสคริปต์ระบบมาไว้ในโปรเจกต์** · อยากปรับระบบ → แก้ที่คลังกลาง
+  (skill `kb-contribute`, ถามเจ้าของก่อน) · ตรวจว่าโปรเจกต์ต่อระบบครบ: `node .claude/claude-starter.mjs check`
+- **SessionStart** (เริ่ม session, `/clear`, หลังสรุปบทสนทนา): fetch + fast-forward/rebase จาก `origin/<branch>`, สรุปว่ามีอะไรใหม่,
+  เตือนข้อความที่พักไว้, เตือนให้อ่าน log/TODO, เตือนถ้ายังไม่ kickoff, แล้วพิมพ์กติกานี้
   · ถ้าบอกว่า "ดึงไม่ได้" → บอกผู้ใช้ และ `git pull` ให้เรียบร้อยก่อนแก้ไฟล์ใดๆ
   · อัปเดตคลังความรู้ส่วนกลาง (`~/.claude-starter`) อย่างมากทุก 12 ชม. — สกิลใหม่ใช้ได้ทันที กฎใหม่มีผล session ถัดไป
     (ปิดได้ด้วย `harness.json` → `"kbSync": false`)
-- **Stop** (`scripts/claude/stop-check.mjs`): `git add -A` → commit `auto(<เครื่อง>): …` → `pull --rebase` → push
+- **Stop**: `git add -A` → commit `auto(<เครื่อง>): …` → `pull --rebase` → push
   (ข้ามไฟล์ใน .gitignore, ไฟล์/ข้อความหน้าตาเหมือนความลับ, และไฟล์ความรู้ถ้ามี HOLD_NOTES) · ชน/push ไม่ได้ → hook บอก → แก้หรือบอกผู้ใช้
   · hook แค่ "ส่ง" — การ **จด** ยังเป็นหน้าที่ Claude · hook ไม่รัน test
   · ยังไม่มี remote `origin` = commit อย่างเดียว · ปิดทั้งหมดได้ด้วย `harness.json` → `"autoSync": false`
+- **TODO board**: ดับเบิลคลิก `todo-board.bat` → http://localhost:<`boardPort` ใน `harness.json`>

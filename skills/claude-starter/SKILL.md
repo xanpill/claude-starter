@@ -1,6 +1,6 @@
 ---
 name: claude-starter
-description: คลังความรู้ส่วนกลางของเจ้าของ (github.com/xanpill/claude-starter · repo private · สำเนาในเครื่อง ~/.claude-starter) รวมกฎทำงาน สกิลจากทุกโปรเจกต์ และขั้นตอนเริ่มโปรเจกต์ทีละขั้น. ใช้เมื่อเจ้าของบอกให้ "ไปอ่านคลังความรู้ส่วนกลาง" / "อ่านคลังกลาง" / ส่งลิงก์ xanpill/claude-starter / "เริ่มโปรเจกต์ใหม่" / "ในคลังมีอะไร" / "อัปเดตคลัง"
+description: คลังความรู้ส่วนกลางของเจ้าของ (github.com/xanpill/claude-starter · อยู่ในเครื่องที่ ~/.claude-starter) รวมกฎทำงาน สกิลจากทุกโปรเจกต์ ระบบของโปรเจกต์ และขั้นตอนเริ่มโปรเจกต์ทีละขั้น. ใช้เมื่อเจ้าของบอกให้ "ไปอ่านคลังความรู้ส่วนกลาง" / "อ่านคลังกลาง" / ส่งลิงก์ xanpill/claude-starter / "เริ่มโปรเจกต์ใหม่" / "ในคลังมีอะไร" / "อัปเดตคลัง"
 metadata:
   category: meta
 ---
@@ -8,13 +8,14 @@ metadata:
 # คลังความรู้ส่วนกลาง — จุดเริ่มต้น
 
 คลัง = `~/.claude-starter` (Windows: `%USERPROFILE%\.claude-starter`) — clone ของ https://github.com/xanpill/claude-starter
-repo เป็น **private**: เปิดผ่านเว็บ (WebFetch) ไม่ได้ ใช้ git ที่ login ไว้ในเครื่อง
+ที่เดียวในเครื่อง: สกิล กฎ และระบบของโปรเจกต์ (hook ซิงก์ git, TODO board) ใช้จากโฟลเดอร์นี้ทั้งหมด
+repo เป็น public: clone/อ่านได้โดยไม่ต้อง login · ส่งความรู้ใหม่ขึ้น GitHub ต้อง login บัญชีที่มีสิทธิ์เขียน
 
 ## 1. ทำคลังให้เป็นของล่าสุด
 - ยังไม่มีโฟลเดอร์ → `git clone https://github.com/xanpill/claude-starter.git ~/.claude-starter`
-  - clone ไม่ผ่าน (ยังไม่ login GitHub / ไม่มีสิทธิ์) → บอกเจ้าของให้ login git บนเครื่องนี้ก่อน แล้วหยุด
-- `node ~/.claude-starter/tools/kb.mjs sync` — ดึงของใหม่ + ติดตั้ง/อัปเดตสกิลลง `~/.claude/skills/` และกฎลง `~/.claude/rules/claude-starter/`
-  - ผลบอกว่ากฎ "เพิ่ม/อัปเดต" → session นี้ยังไม่ได้โหลดกฎชุดนั้น: อ่าน `~/.claude-starter/rules/*.md` แล้วทำตามตั้งแต่ตอนนี้
+  - clone ไม่ผ่าน (ไม่มี git / เน็ตใช้ไม่ได้) → บอกเจ้าของ (ไม่มี git: ให้ติดตั้ง Git for Windows) แล้วหยุด
+- `node ~/.claude-starter/tools/kb.mjs sync` — ดึงของใหม่ + ทำทางลัด `~/.claude/skills/<ชื่อ>` และ `~/.claude/rules/claude-starter` ชี้มาที่คลัง (ไม่คัดลอก)
+  - ผลบอกว่ากฎ "ติดตั้ง/เปลี่ยน… มีผลกับ session ใหม่" → session นี้ยังไม่ได้โหลดกฎชุดนั้น: อ่าน `~/.claude-starter/rules/*.md` แล้วทำตามตั้งแต่ตอนนี้
   - มีบรรทัด `!` → บอกเจ้าของสั้นๆ (เช่น ดึงไม่ได้ ใช้ของในเครื่องไปก่อน)
   - เครื่องไม่มี Node.js → ขอให้เจ้าของติดตั้ง Node.js LTS ระหว่างนั้นอ่านไฟล์ใน clone ตรงๆ ไปก่อน
 
@@ -33,6 +34,8 @@ repo เป็น **private**: เปิดผ่านเว็บ (WebFetch) �
 เจ้าของบอกมาแล้วว่าจะทำอะไร → ไม่ต้องถาม ไปขั้นนั้นเลย
 
 ## ข้อควรรู้
-- แก้สกิล/กฎที่ `~/.claude-starter` เท่านั้น — สำเนาใน `~/.claude/skills` และ `~/.claude/rules/claude-starter` ถูกเขียนทับทุกครั้งที่ sync
-- สกิลที่เจ้าของสร้างเองใน `~/.claude/skills` (ไม่มีไฟล์ `.from_claude_starter`) sync ไม่แตะ — ถ้าชื่อชนกับในคลัง sync จะเตือน
+- `~/.claude/skills/<ชื่อ>` และ `~/.claude/rules/claude-starter` เป็นทางลัดมาที่คลัง — แก้ไฟล์ผ่านทางไหนก็คือแก้ของจริงในคลัง
+  (มีผลทุกโปรเจกต์ทันที) → ทำตามสกิล `kb-contribute` เสมอ
+- สกิลที่เจ้าของสร้างเองใน `~/.claude/skills` (โฟลเดอร์จริง ไม่ใช่ทางลัดมาที่คลัง) sync ไม่แตะ — ถ้าชื่อชนกับในคลัง sync จะเตือน
+- ห้ามย้าย/ลบ/เปลี่ยนชื่อ `~/.claude-starter` — ทางลัดและทุกโปรเจกต์ที่สร้างจากคลังเรียกระบบจากที่นี่
 - ไม่มี shell/git (เช่น claude.ai บนเว็บ) → บอกเจ้าของว่าคลังนี้ใช้กับ Claude Code (แอป Claude แท็บ Code หรือ CLI)

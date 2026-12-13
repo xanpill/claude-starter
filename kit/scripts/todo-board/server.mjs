@@ -1,6 +1,8 @@
-// TODO board — a live, editable view of TODO.md for the owner.
+// TODO board — a live, editable view of a project's TODO.md for the owner.
 //
-//   node scripts/todo-board/server.mjs        → http://localhost:<boardPort in harness.json>
+//   node .claude/claude-starter.mjs todo-board [--open]   (in the project; todo-board.bat does this)
+//     → http://localhost:<boardPort in harness.json> · --open also opens it in the browser
+// Lives in the central knowledge base; the project comes from CLAUDE_STARTER_PROJECT.
 //
 // - TODO.md is the ONLY source of truth: the page re-reads it every 2 s, so
 //   whatever Claude writes there shows up by itself.
@@ -10,28 +12,30 @@
 // - Listens on 127.0.0.1 only (this PC). Writes need a custom header, which a
 //   foreign web page can't send without a CORS preflight we never answer.
 //
-// Env: TODO_FILE (default ../../TODO.md), PORT (default harness.json boardPort, else 8790).
+// Env: TODO_FILE (default <project>/TODO.md), PORT (default harness.json boardPort, else 8790; 0 = any free port).
 
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseTodo, toggleItem, addComment, addInbox, moveItem, zoneOf } from "./todo-md.mjs";
 import { createNotes } from "./notes.mjs";
-import { loadConfig } from "../claude/config.mjs";
+import { REPO, loadConfig } from "../claude/config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const TODO_FILE = process.env.TODO_FILE || path.resolve(here, "../../TODO.md");
+const TODO_FILE = process.env.TODO_FILE || path.join(REPO, "TODO.md");
 // This machine's own list (gitignored): items waiting for approval + "don't share" items.
 const LOCAL_FILE = process.env.TODO_LOCAL_FILE || path.join(path.dirname(TODO_FILE), "TODO.local.md");
-const CFG = loadConfig(path.resolve(here, "../.."));
-const PORT = Number(process.env.PORT || CFG.boardPort || 8790);
+const CFG = loadConfig(REPO);
+const PORT = process.env.PORT ? Number(process.env.PORT) : Number(CFG.boardPort || 8790);
+const OPEN = process.argv.includes("--open");
 // Project name goes into the page title (escaped: it is plain text, not HTML).
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const PAGE = fs.readFileSync(path.join(here, "page.html"), "utf8").replaceAll("{{BOARD_TITLE}}", esc(CFG.project));
 
 // Knowledge-file changes waiting for the owner's ✓ before they reach the other machine.
-const notes = createNotes(process.env.REPO_DIR || path.resolve(here, "../.."), CFG.branch);
+const notes = createNotes(process.env.REPO_DIR || REPO, CFG.branch);
 
 const FILES = { shared: TODO_FILE, local: LOCAL_FILE };
 const fileOf = (which) => FILES[which === "local" ? "local" : "shared"];
@@ -142,6 +146,24 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function openBrowser(url) {
+  const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+    : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  try { spawn(cmd, args, { detached: true, stdio: "ignore" }).unref(); } catch { /* the URL is printed */ }
+}
+
+server.on("error", (e) => {
+  // Already running (e.g. double-clicked twice): just show the board that is up.
+  if (e.code === "EADDRINUSE") {
+    console.log(`TODO board เปิดอยู่แล้วที่ http://localhost:${PORT}`);
+    if (OPEN) openBrowser(`http://localhost:${PORT}`);
+    process.exit(0);
+  }
+  throw e;
+});
+
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`TODO board: http://localhost:${PORT}  (file: ${TODO_FILE})`);
+  const url = `http://localhost:${server.address().port}`;
+  console.log(`TODO board: ${url}  (file: ${TODO_FILE})`);
+  if (OPEN) openBrowser(url);
 });

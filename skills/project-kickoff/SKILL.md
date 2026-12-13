@@ -32,7 +32,7 @@ metadata:
 - **รันที่ไหน**: แอปเดสก์ท็อป Windows · หน้าเว็บ · สคริปต์/งานอัตโนมัติ · บอท/บริการเบื้องหลัง
 - **ใครใช้**: เจ้าของคนเดียว · แจกให้คนอื่นติดตั้ง (→ ตัวติดตั้ง + อัปเดตในแอป) · หลายคนผ่านเว็บ
 - **ข้อมูล/เน็ต**: ออฟไลน์ล้วน · เรียกเว็บ/API ภายนอก (→ คีย์ใน `.env`) · ต้องมีฐานข้อมูล/บัญชีผู้ใช้
-- **กี่เครื่อง**: เครื่องเดียว · หลายเครื่อง (→ GitHub + hook ซิงก์ของ kit)
+- **กี่เครื่อง**: เครื่องเดียว · หลายเครื่อง (→ GitHub + hook ซิงก์ของคลัง)
 
 ### ขั้น 3/6 · ขอบเขตรุ่นแรก
 เสนอฟีเจอร์ 4–8 ข้อจากไอเดียให้เลือก (เลือกได้หลายข้อ) + บอกสิ่งที่ "ไม่ทำในรุ่นแรก"
@@ -51,12 +51,13 @@ metadata:
    - **GitHub** — มี repo **ว่าง** แล้ว (วาง URL) · ผูกทีหลัง · ไม่ใช้ (repo ใหม่: เจ้าของสร้างบน GitHub แบบ private ไม่ติ๊ก README)
 2. สรุปทุกการตัดสินใจเป็นตารางสั้น → ถาม **"สร้างเลยไหม?"**
 3. สร้าง: `node ~/.claude-starter/tools/kb.mjs new <Name> --parent "<ที่เก็บ>" [--remote <url>] [--machine "เครื่อง <ชื่อ>"]`
-   → CLAUDE.md, `.claude/` (hook ซิงก์ + กฎ), TODO.md, log.md, docs/, TODO board, commit แรก (+push), self-test ของ harness
+   → CLAUDE.md, TODO.md, log.md, docs/, harness.json, `todo-board.bat`, `.claude/` (settings + ทางเชื่อม `claude-starter.mjs`),
+   commit แรก (+push), ตรวจการต่อระบบ (check) — ระบบ hook ซิงก์/TODO board ไม่ได้คัดลอกมา รันจาก `~/.claude-starter/kit`
 4. ย้าย session ไปโฟลเดอร์ใหม่: แอป Claude → เครื่องมือเปลี่ยนโฟลเดอร์ของ session · CLI → บอกเจ้าของเปิด Claude ที่โฟลเดอร์นั้น (ระหว่างนี้ใช้ path เต็ม)
 5. ตั้งโครงตาม stack (`uv init`, venv + requirements, `npm create …` ฯลฯ):
-   - **ห้ามทับ** `CLAUDE.md`, `.claude/`, `scripts/claude/`, `scripts/todo-board/`, `harness.json`, `log.md`, `TODO.md`
+   - **ห้ามทับ** `CLAUDE.md`, `.claude/`, `harness.json`, `log.md`, `TODO.md`, `todo-board.bat` · ห้ามคัดลอกสคริปต์ระบบของคลังมาไว้ในโปรเจกต์
    - รวม `.gitignore` ของ stack เข้ากับตัวเดิม (ห้ามลบบรรทัดเดิม)
-   - test framework + test ตัวอย่างที่ผ่าน 1 ตัว · test ของ harness `node --test "scripts/**/*.test.mjs"` ต้องยังผ่าน
+   - test framework + test ตัวอย่างที่ผ่าน 1 ตัว · `node .claude/claude-starter.mjs check` ต้องยังผ่าน
    - มี dev server → เพิ่มใน `.claude/launch.json` · ต้องใช้คีย์ → ชื่อตัวแปรลง `.env.example` + วิธีหาคีย์ลง TODO.md `(เจ้าของ)`
    - ทำตามสกิลที่เลือกไว้ตั้งแต่วันแรก (เช่น เครื่องหมายตัวพัฒนา, รองรับ DPI) — ทำทีหลังแพงกว่า
 6. เติมความรู้ของโปรเจกต์:
@@ -75,7 +76,10 @@ metadata:
 3. ถามว่าจะใส่ระบบของ kit ไหม (hook ซิงก์ git หลายเครื่อง, TODO board, log/TODO) — สกิล/กฎกลางใช้ได้อยู่แล้วแม้ไม่ใส่
 4. ใส่: `node ~/.claude-starter/tools/kb.mjs adopt "<โฟลเดอร์>"` (คัดลอกเฉพาะไฟล์ที่ไม่มี, เติม .gitignore, commit เฉพาะไฟล์ของ kit)
    - มี `CLAUDE.starter.md` → รวมเข้า `CLAUDE.md` เดิม (ห้ามทิ้งของเดิม) แล้วลบ `CLAUDE.starter.md` + บรรทัด `KICKOFF-PENDING` / `@CLAUDE.starter.md`
-   - ผลบอกว่ามี `.claude/settings.json` อยู่แล้ว → รวม hooks จาก kit เข้าไป (ถามเจ้าของก่อน)
+   - ผลบอกว่ามี `.claude/settings.json` อยู่แล้ว → รวม hooks จาก `kit/project/dot-claude/settings.json` ของคลังเข้าไป (ถามเจ้าของก่อน)
+     แล้ว `node .claude/claude-starter.mjs check` ต้องผ่าน
+   - โปรเจกต์ที่มีระบบชุดเก่าคัดลอกไว้ (`scripts/claude/`, `scripts/todo-board/`) → check จะเตือน: เสนอเจ้าของให้ชี้ hook ไปที่
+     `.claude/claude-starter.mjs` แล้วลบชุดเก่า (ดูก่อนว่าชุดเก่ามีของที่โปรเจกต์แก้เองไหม — มี = ย้ายไปเป็นของโปรเจกต์หรือเสนอเข้าคลัง)
    - เพิ่ง git init → ตรวจ `.gitignore` (ความลับ, ไฟล์ใหญ่, venv) ก่อน commit ไฟล์เดิมของเจ้าของ
 5. เติม CLAUDE.md / docs / TODO / log ตามขั้น 5 ข้อ 6 และขั้น 6 โดยอิงโค้ดจริง
 

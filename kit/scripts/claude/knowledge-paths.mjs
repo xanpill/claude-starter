@@ -1,11 +1,10 @@
 // Which repo files are the shared knowledge base ("notes to the other machine /
 // the next session"), as opposed to code. Normally both are committed + pushed by
 // the Stop hook; while .git/HOLD_NOTES exists, knowledge files wait for the owner's
-// ✓ / ✗ on the TODO board instead (see .claude/rules/shared-knowledge.md).
+// ✓ / ✗ on the TODO board instead (see kit/shared-knowledge.md).
 //
 // Used by: scripts/claude/stop-check.mjs, scripts/claude/session-start.mjs,
-//          scripts/todo-board/notes.mjs.
-// Add a folder here if the project keeps knowledge somewhere else.
+//          scripts/todo-board/notes.mjs — for every kit project, so keep it general.
 
 /** Git pathspecs for the knowledge files (repo-relative, forward slashes). */
 export const KNOWLEDGE_PATHSPECS = [

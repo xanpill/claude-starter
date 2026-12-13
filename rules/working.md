@@ -1,4 +1,4 @@
-<!-- ติดตั้งจากคลังกลาง claude-starter (rules/working.md) — แก้ที่ ~/.claude-starter/rules แล้ว sync อย่าแก้สำเนานี้ -->
+<!-- คลังกลาง claude-starter: rules/working.md — ~/.claude/rules/claude-starter เป็นทางลัดมาที่โฟลเดอร์นี้ (ไม่มีสำเนา) · แก้ตามสกิล kb-contribute -->
 # วิธีทำงานกับเจ้าของ (กฎกลาง ใช้ทุกโปรเจกต์)
 
 กฎของโปรเจกต์ (CLAUDE.md / `.claude/rules` ของโปรเจกต์) เจาะจงกว่า — ถ้าขัดกันให้ทำตามของโปรเจกต์
