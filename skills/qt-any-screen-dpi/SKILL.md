@@ -38,5 +38,6 @@ $env:QT_SCALE_FACTOR="1.5"; python harness/check_behavior.py; Remove-Item Env:QT
 ## อื่น ๆ
 - ฟอนต์ใช้ `pt` (สเกลเอง), ขนาด fixed ใน Qt เป็น logical อยู่แล้ว — ปัญหามักอยู่ที่การปนกับ win32.
 - QWidget subclass ที่ใช้พื้นหลังจาก QSS ต้อง `setAttribute(WA_StyledBackground, True)`.
+- **จับภาพ/ส่งออกรูปด้วย `QT_QPA_PLATFORM=offscreen` แล้วตัวอักษรกลายเป็นสี่เหลี่ยมทึบ:** platform offscreen ไม่โหลดฟอนต์ของระบบ → ภาพที่มีข้อความ (โลโก้ตัวอักษร, ปุ่ม, ตาราง) ให้รันด้วย platform ปกติของ Windows (ไม่ตั้งตัวแปรนี้ ใช้ `widget.render()`/`grab()` ได้โดยไม่ต้องโชว์หน้าต่าง) · offscreen ใช้ได้กับเทสต์ที่ไม่ได้ดูหน้าตาข้อความ
 
 ที่มา: แอปเดสก์ท็อป PyQt6 (หน้าต่างหลัก + overlay บนหลายจอ) · 2026-11
