@@ -46,10 +46,8 @@ metadata:
 - **สั่ง exe ซ้ำพร้อม argument เลือกหน้า แต่แอปแบบ single-instance แค่ดึงหน้าต่างขึ้นมา ไม่เปลี่ยนหน้า** → เลือกเมนู/แท็บเองด้วย `SelectionItemPattern.Select()`
 - สคริปต์ .ps1 ที่มีข้อความไทยต้องเป็น UTF-8 **มี BOM** (PowerShell 5.1) ไม่งั้นการเทียบข้อความไทยไม่ตรง
 
-## แจ้งเตือนมือถือผ่าน ntfy
-- **ส่งถึงเซิร์ฟเวอร์แล้ว แต่มือถือ Android ไม่เด้ง/หัวข้อว่าง** → แอป ntfy รุ่น Play Store รับข้อความของ `ntfy.sh` ผ่าน Firebase เมื่อไม่ได้เปิด Instant delivery = มาช้าได้เป็นชั่วโมง → ในหน้าต่างเชื่อมมือถือต้องบอกผู้ใช้ชัดๆ: ในหัวข้อนั้นกด ⋮ → Subscription settings → เปิด **Instant delivery** (+ ตั้งแบตของแอปเป็น "ไม่จำกัด")
-- **เปิด Instant delivery แล้วมีแจ้งเตือนค้างถาวร** (foreground service — Android บังคับ ตั้งจากฝั่งผู้ส่ง/ลิงก์ QR ไม่ได้) → บอกผู้ใช้: กดค้างที่แจ้งเตือนนั้น → ปิดเฉพาะหมวด "Subscription Service" · ห้ามปิดการแจ้งเตือนทั้งแอป
-- แยกว่าปัญหาอยู่ฝั่งไหน: `GET https://ntfy.sh/<topic>/json?poll=1&since=12h` เห็นข้อความ = ฝั่งส่งปกติ ปัญหาอยู่ที่มือถือ
+## แจ้งเตือนมือถือ (ntfy / Discord)
+- ย้ายไปสกิล [phone-push-alerts](../phone-push-alerts/SKILL.md) แล้ว (รวมกับดัก Instant delivery และแจ้งเตือนค้างของ Android)
 
 ## ตรวจว่าทำถูก
 - สคริปต์ .ps1/.bat: ลองรันบนเครื่องที่ไม่ได้ตั้ง git identity และ path ที่มีช่องว่าง
